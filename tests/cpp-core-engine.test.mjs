@@ -202,6 +202,7 @@ test('standalone 1-file portable build embeds C++20 WASM and passes the live sel
     simulationCore: 'window.__simStub = true;',
     modifierEngine: 'window.__modStub = true;',
     feCppEngine: bridge,
+    feHotReload: readFileSync(appPath('fe-hot-reload.js'), 'utf8'),
     cppWasmBase64: b64,
     simWasmBase64: 'AA=='
   });

@@ -261,6 +261,151 @@
       }
     },
 
+    /* ---------------------------------------------------------------------
+     * C++ hot reload
+     *
+     * A new WebAssembly instance cannot be patched into a live one: linear
+     * memory, globals and the table belong to the instance that was compiled.
+     * What *can* be swapped is everything the shell keeps in JavaScript, so
+     * `reload` serialises the studio state (keyframes, the object slot map),
+     * compiles the artifact the dev server just wrote, installs it, restores
+     * the state into the new memory and re-runs the modifier stack. Geometry,
+     * materials and the scene live in three.js and never move, which is the
+     * whole reason this works without a page reload.
+     * ------------------------------------------------------------------- */
+    canHotReload() {
+      return typeof fetch === 'function' && typeof WebAssembly === 'object';
+    },
+
+    /* The state that lives inside the engine, as plain JSON-safe values. */
+    captureEngineState() {
+      const state = { animation: null, objectSlots: null, nextCustomSlot: this.nextCustomSlot };
+      try { state.animation = this.serializeAnimation(); } catch { state.animation = null; }
+      state.objectSlots = {};
+      for (const [id, slot] of this.objectSlots.entries()) state.objectSlots[id] = slot;
+      return state;
+    },
+
+    restoreEngineState(state) {
+      if (!state || !this.ready) return false;
+      if (state.objectSlots && typeof state.objectSlots === 'object') {
+        this.objectSlots.clear();
+        let maxSlot = 2;
+        for (const [id, slot] of Object.entries(state.objectSlots)) {
+          const value = Number(slot);
+          if (!Number.isFinite(value) || value < 0 || value >= 96) continue;
+          this.objectSlots.set(id, value);
+          if (value > maxSlot) maxSlot = value;
+        }
+        this.nextCustomSlot = Number.isFinite(state.nextCustomSlot)
+          ? Math.min(95, Math.max(3, state.nextCustomSlot)) : Math.min(95, maxSlot + 1);
+      }
+      if (state.animation) {
+        try { this.deserializeAnimation(state.animation); } catch { /* nothing to restore */ }
+      }
+      return true;
+    },
+
+    /* What the viewport has to be told after the engine underneath it changed.
+       Kept here rather than in the caller so the watch script and the console
+       command do exactly the same thing. */
+    refreshAfterHotReload() {
+      const rebuildStack = () => {
+        const meshes = typeof window.getAllSceneMeshes === 'function' ? window.getAllSceneMeshes() : [];
+        for (const mesh of meshes) {
+          if (!mesh?.isMesh || !mesh.userData) continue;
+          const stack = mesh.userData.modStack || [];
+          if (!stack.some((mod) => mod.enabled)) continue;
+          mesh.userData.forceModUpdate = true;
+          try { window.updateModifiersOnScene?.(mesh); } catch (error) {
+            console.warn('[FECppEngine] Modifier rebuild after hot reload failed:', error);
+          }
+        }
+      };
+      /* A mesh the user is editing right now is uploaded, not evaluated: the
+         newer kernel has the vertex table of the older one, so re-upload it
+         instead of rebuilding a stack it does not own. */
+      const editMode = window.FEEditMode;
+      if (editMode && typeof editMode.isActive === 'function' && editMode.isActive()) {
+        const target = typeof editMode.target === 'function' ? editMode.target() : null;
+        if (target) { try { editMode.enter?.(); } catch { /* already in */ } }
+      } else {
+        rebuildStack();
+      }
+      try { window.applyMeshSelectionOutline?.(window.FE?.getActiveObjectId?.() || undefined); } catch { /* no selection */ }
+      try { refreshAnimationStudioUI(); } catch { /* sheet closed */ }
+      if (typeof window.renderTimelineRulerCanvas === 'function') {
+        try { window.renderTimelineRulerCanvas(); } catch { /* no ruler */ }
+      }
+    },
+
+    /* Replace the running instance with the artifact at `url` (default: the
+       same file the engine booted from, with a cache-busting query). Returns a
+       report instead of throwing, because the caller is usually a console
+       command or a dev watch script that has nothing useful to do with a
+       stack trace. */
+    async reload(url) {
+      if (!this.canHotReload()) return { ok: false, reason: 'fetch or WebAssembly is unavailable' };
+      const previous = this.artifact;
+      const previousExports = this.exports;
+      const previousMemory = this.memory;
+      const state = this.captureEngineState();
+      const target = new URL(url || this.artifactUrl || './fe_core_engine.wasm',
+        (typeof document !== 'undefined' && document.baseURI) || (typeof location !== 'undefined' ? location.href : 'http://localhost/'));
+      target.searchParams.set('hot', Date.now().toString(36));
+      let instance;
+      let bytes = 0;
+      try {
+        const res = await fetch(target.href, { cache: 'no-store' });
+        if (!res.ok) return { ok: false, reason: `HTTP ${res.status} for ${target.href}` };
+        const buffer = await res.arrayBuffer();
+        bytes = buffer.byteLength;
+        const module = await WebAssembly.compile(buffer);
+        instance = await WebAssembly.instantiate(module, {});
+      } catch (error) {
+        /* Nothing has been touched yet: the old instance is still whole. */
+        return { ok: false, reason: String(error?.message || error) };
+      }
+      const exp = instance.exports;
+      if (typeof exp.fe_core_abi_version !== 'function' || exp.fe_core_abi_version() !== 1) {
+        instance = null; /* let the candidate go: the live one stays */
+        return { ok: false, reason: 'the new artifact is not ABI v1' };
+      }
+      /* From here the swap is unconditional: the compiled artifact has been
+         accepted, so a failure to restore state is reported, not rolled back -
+         half an engine is worse than a fresh one. */
+      this.wasm = instance;
+      this.exports = exp;
+      this.memory = exp.memory;
+      this.ready = true;
+      this.loadError = null;
+      this._scratch = null;
+      this.artifactBytes = bytes;
+      this.artifact = describeArtifact(exp, bytes);
+      this.artifactSource = `hot reload ${new Date().toLocaleTimeString()}`;
+      this._staleWarned = false;
+      /* The kernel's own globals: every subsystem keeps per-session counters,
+         and the arena the previous instance allocated no longer exists. */
+      for (const name of ['fe_anim_reset', 'fe_touch_reset', 'fe_perf_reset', 'fe_edit_reset']) {
+        try { exp[name]?.(); } catch { /* optional in an older artifact */ }
+      }
+      const restored = this.restoreEngineState(state);
+      updateCppStatusBadges();
+      this.refreshAfterHotReload();
+      /* Keep a handle on the retired pair so a caller can prove the swap. */
+      const retired = { exports: previousExports, memory: previousMemory, artifact: previous };
+      if (!this.artifact.complete) this.warnStaleArtifact();
+      return {
+        ok: this.artifact.complete,
+        bytes,
+        exports: this.artifact.exports,
+        missing: this.artifact.missing,
+        restored,
+        retiredExports: retired.exports ? Object.keys(retired.exports).length : 0,
+        memory: exp.memory.buffer.byteLength
+      };
+    },
+
     /* Human readable one-liner used by the benchmark and the diagnostics sheet. */
     artifactSummary() {
       const a = this.artifact;

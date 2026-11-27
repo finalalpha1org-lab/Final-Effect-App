@@ -1712,10 +1712,13 @@ export function shrinkwrapGeometry(geometry,targetGeometry,relativeMatrixElement
           const dist=hit.distanceTo(q);
           if(dist<=1e-6) continue;
           if(cullFace!=='Off'){
-            const front=dir.clone().multiplyScalar(sign).dot(item.normal)<=0;
-            let cull=cullFace==='Front'?!front:front;
-            if(sign<0&&invertCull) cull=!cull;
-            if(cull) continue;
+            /* BKE_shrinkwrap_project_normal(): FRONT drops dot <= 0 and BACK
+               drops dot >= 0, measured against the direction this cast
+               travels; use_invert_cull swaps them for the negative cast. */
+            const d=dir.clone().multiplyScalar(sign).dot(item.normal);
+            const swap=sign<0&&invertCull;
+            const cullFront=(cullFace==='Front')!==swap, cullBack=(cullFace==='Back')!==swap;
+            if((cullFront&&d<=0)||(cullBack&&d>=0)) continue;
           }
           if(dist<bestT){bestT=dist;bestN=item.normal.clone();best.copy(hit)}
         }

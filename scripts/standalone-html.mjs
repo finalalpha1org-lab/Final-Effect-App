@@ -14,6 +14,7 @@ export function createStandaloneAppHtml(html, {
   simulationCore,
   modifierEngine,
   feCppEngine,
+  feHotReload = '',
   cppWasmBase64,
   simWasmBase64,
 } = {}) {
@@ -84,6 +85,7 @@ export function createStandaloneAppHtml(html, {
     ['modifier-engine.js', modifierEngine],
     ['fe-poly.js', fePoly],
     ['fe-project.js', feProject],
+    ['fe-hot-reload.js', feHotReload],
     ['fe-cpp-engine.js', feCppEngine]
   ];
   let injectedBootstrap = false;

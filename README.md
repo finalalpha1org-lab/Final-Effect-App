@@ -45,7 +45,37 @@ npm run build:cpp
 
 # Start local preview server on 0.0.0.0:3000
 npm run preview
+
+# Watch the C++ sources, rebuild incrementally and reload the running page
+node scripts/dev-watch-cpp.mjs
 ```
+
+## Editing the C++ while the studio is open
+
+`npm run build:cpp` is incremental: it keeps one object file per translation
+unit under `.cache/cpp-obj` and recompiles only the source (or, after a header
+change, the whole tree) that actually changed, so a modifier edit is a few
+seconds rather than a full rebuild. `npm run build` still compiles the same
+objects and then bundles the client.
+
+To see the change without losing the scene:
+
+```bash
+node scripts/dev-watch-cpp.mjs      # rebuilds on save, serves on :3000
+```
+
+then open the studio with `?hot=1`, or call
+
+```js
+FECppEngine.watchForHotReload()   // poll the dev server; swap the wasm on rebuild
+await FECppEngine.reload()        // or swap it yourself, right now
+```
+
+A new wasm instance cannot be patched into a live one, so `reload()` builds a
+fresh instance, replays the engine-side state into it (keyframes and the object
+slot map - everything else lives in three.js and does not move), and re-runs the
+modifier stack. Edit Mode is re-uploaded instead, because the newer kernel does
+not own the older one's vertex table.
 
 ## Native CMake Build (Desktop / Android NDK / iOS)
 

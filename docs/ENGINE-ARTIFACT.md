@@ -32,7 +32,7 @@ is the contract below.
 | `edit-mode` | `fe_edit_upload`, `fe_edit_build_render`, `fe_edit_pick`, `fe_edit_quad_pairs_ptr`, `fe_edit_quad_pair_count`, `fe_edit_set_pick_tolerance`, `fe_edit_set_faces`, `fe_edit_face_count`, `fe_edit_tri_tag_ptr`, `fe_edit_tri_tag_count` |
 | `faces` | `fe_poly_begin`, `fe_poly_build`, `fe_poly_face_count`, `fe_poly_face_start_ptr`, `fe_poly_face_ring_ptr`, `fe_poly_edge_ptr`, `fe_poly_kind_counts_ptr`, `fe_poly_weld_rep_ptr` |
 
-The shipped build is `1885030` bytes, ABI v1, **373 exports**; every group above
+The shipped build is `1885123` bytes, ABI v1, **373 exports**; every group above
 is satisfied, so `artifact.complete` is `true` and all eight benchmark rows pass.
 
 Twenty-two of the exports are world-space baking, the volume atlas and the ZIP
@@ -126,7 +126,32 @@ the missing exports and the **Repair Engine** button:
 re-runs the benchmark in place.
 
 If the banner survives a repair, the deployed file is old - redeploy the build
-that passes `Validated fe_core_engine.wasm (1885030 bytes, ABI v1, 373 exports)`.
+that passes `Validated fe_core_engine.wasm (1885123 bytes, ABI v1, 373 exports)`.
+
+## Rebuilding while the studio runs
+
+The build is incremental. Each translation unit in `CPP_SOURCES` becomes
+`.cache/cpp-obj/<name>.o`, and a source is recompiled only when it is newer than
+its object; a change to anything under `cpp/include` invalidates every object,
+because the include graph is flat and a header edit genuinely changes them all.
+The link step is separate, so an unchanged tree costs a few milliseconds and a
+one-file edit costs about the time of that file (fe_modifiers.cpp is ~3.5 s).
+
+The cache lives in `.cache/`, not `build/`, because `scripts/build.mjs` wipes
+`build/` to start a clean client - an object cache a normal build deletes is a
+cache that never gets a second hit. `.cache/` is git-ignored.
+
+`node scripts/dev-watch-cpp.mjs` watches `cpp/src` and `cpp/include`, rebuilds
+on save (debounced, and a compile error is reported and skipped without
+touching the last good artifact), and serves the studio unless the port is
+already taken. `preview-server.mjs` exposes `/__engine-stamp` - the mtime and
+size of the artifact on disk - which `fe-hot-reload.js` polls when the page is
+opened with `?hot=1`; when the stamp moves, `FECppEngine.reload()` compiles the
+new artifact, installs it, restores the animation and slot state, and rebuilds
+the modifier stack. The scene, the materials and the camera are three.js
+objects and are not touched by any of it. On a host that does not serve the
+route the first probe 404s and the watch stops by itself, so shipping the file
+is harmless.
 
 ## Verification
 

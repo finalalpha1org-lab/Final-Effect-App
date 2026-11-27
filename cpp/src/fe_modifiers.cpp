@@ -1440,16 +1440,22 @@ int32_t shrinkwrapApply(uint32_t mode, float offset, uint32_t method,
         float tt_hit;
         Vec3 n;
         if (!bvhRaycast(tree, g_s.tgtWorld, g_s.tgtIdx, q, rayDir, tt_hit, n)) continue;
-        /* Back-face culling (MOD_SHRINKWRAP_CULL_TARGET_*): a hit whose face
-           turns away from the ray direction is dropped. The negative
-           direction swaps front and back, which invert_cull undoes. */
+        /* Back-face culling, exactly BKE_shrinkwrap_project_normal()'s test:
+             const float dot = dot_v3v3(dir, hit_tmp.no);
+             if ((options & FRONTFACE) && dot <= 0.0f) return false;
+             if ((options & BACKFACE)  && dot >= 0.0f) return false;
+           `dir` is the ray direction this cast travels in, so a face whose
+           normal points the way the ray goes (dot > 0) is met from behind and
+           FRONT lets it through. shrinkwrap_calc_normal_projection() then
+           swaps the two options for the negative cast, which is what
+           use_invert_cull asks for here. */
         if (cull_face != 0u) {
-          const bool front = Vec3::dot(rayDir, n) <= 0.0f;   /* the face looks back at us */
-          bool cull = false;
-          if (cull_face == 1u) cull = !front;                /* keep front faces */
-          else if (cull_face == 2u) cull = front;            /* keep back faces */
-          if (s == 1u && invert_cull) cull = !cull;
-          if (cull) continue;
+          const bool front_cull = cull_face == 1u, back_cull = cull_face == 2u;
+          const bool swap = s == 1u && invert_cull != 0;
+          const bool cull_front = swap ? back_cull : front_cull;
+          const bool cull_back = swap ? front_cull : back_cull;
+          const float d = Vec3::dot(rayDir, n);
+          if ((cull_front && d <= 0.0f) || (cull_back && d >= 0.0f)) continue;
         }
         if (tt_hit < bestT) { bestT = tt_hit; bestN = n; have = true; }
       }

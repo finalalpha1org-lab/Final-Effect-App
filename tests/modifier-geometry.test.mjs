@@ -199,16 +199,18 @@ test('Shrinkwrap Project honours the limit, the axes and face culling', () => {
       'a Z ray does not find a wall along X');
   }
 
-  /* The target faces +Z. A ray going +Z meets its back face: keeping front
-     faces only culls it, keeping back faces keeps it. */
+  /* The target faces +Z and the ray travels +Z, so the ray meets the face from
+     behind it: `dot(dir, normal) = 1`. BKE_shrinkwrap_project_normal() culls
+     FRONT on dot <= 0 and BACK on dot >= 0, so Front lets this one through and
+     Back refuses it. */
   const front = shrinkwrapGeometry(source, target, at(0, 0, 1), 0, 'On Surface',
     { wrapMethod: 'Project', projectZ: true, cullFace: 'Front' });
   const f = front.attributes.position;
-  for (let i = 0; i < f.count; i++) assert.ok(Math.abs(f.getZ(i)) < 1e-6, 'the back face is culled');
+  for (let i = 0; i < f.count; i++) assert.ok(Math.abs(f.getZ(i) - 1) < 1e-5, 'Front keeps a face met from behind');
   const back = shrinkwrapGeometry(source, target, at(0, 0, 1), 0, 'On Surface',
     { wrapMethod: 'Project', projectZ: true, cullFace: 'Back' });
   const b = back.attributes.position;
-  for (let i = 0; i < b.count; i++) assert.ok(Math.abs(b.getZ(i) - 1) < 1e-5, 'keeping back faces lets it land');
+  for (let i = 0; i < b.count; i++) assert.ok(Math.abs(b.getZ(i)) < 1e-6, 'Back culls it');
 });
 
 test('Shrinkwrap blends onto the surface by the vertex group weight', () => {

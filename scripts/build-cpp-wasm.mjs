@@ -1,5 +1,7 @@
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, readFileSync, statSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { basename, dirname, join } from 'node:path';
 
 const ARTIFACT = 'wasm/fe_core_engine.wasm';
 
@@ -174,16 +176,11 @@ function staleSources() {
   });
 }
 
-const zig = findZigCompiler();
-if (zig) {
-  execFileSync(zig.cmd, [...zig.args, 'c++',
-    '-std=c++20',
-    '-O3',
-    '-fno-builtin',
-    '-target', 'wasm32-freestanding',
-    '-nostdlib',
-    '-fno-exceptions',
-    '-fno-rtti',
+/* Every `-Wl,--export=` the artifact must carry, in one place: the full build
+ * and the incremental link both read this list, so a kernel added here is
+ * added to both. */
+function linkExportArgs() {
+  return [
     '-Wl,--no-entry',
     '-Wl,--export-dynamic',
     '-Wl,--export-memory',
@@ -283,11 +280,126 @@ if (zig) {
     '-Wl,--export=fe_poly_weld_of_slot_ptr',
     '-Wl,--export=fe_poly_edge_count','-Wl,--export=fe_poly_edge_ptr',
     '-Wl,--export=fe_poly_kind_counts_ptr',
-    ...CPP_SOURCES,
+  ];
+}
+
+const zig = findZigCompiler();
+
+/* The linker options are the one part of a rebuild that cannot be deduced from
+ * a timestamp: a new `-Wl,--export=` keeps a kernel alive and a new source file
+ * joins the link order, so both live in a file next to the objects. */
+/* Deliberately outside `build/`: scripts/build.mjs deletes that directory to
+ * start a clean client build, and an object cache that a normal build throws
+ * away is a cache that never gets a second hit. `.cache/` is ignored by git and
+ * by the deployment, so this is a developer's local speed-up only. */
+const OBJ_DIR = '.cache/cpp-obj';
+const LINK_FLAGS_FILE = join(OBJ_DIR, 'link-flags.txt');
+
+function compilerArgs() {
+  return ['-std=c++20', '-O3', '-fno-builtin', '-target', 'wasm32-freestanding',
+    '-nostdlib', '-fno-exceptions', '-fno-rtti'];
+}
+
+/* Every header in the tree is a dependency of every object: the include graph
+ * is flat here (one shared fe_abi.h and a handful of local headers), so a
+ * header edit has to dirty all of them and that is exactly when a full
+ * rebuild is the honest answer. */
+function headerStamp() {
+  const hash = createHash('sha1');
+  const walk = (dir) => {
+    let entries = [];
+    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.name.endsWith('.h') || entry.name.endsWith('.hpp')) {
+        try { hash.update(full).update(statSync(full).mtimeMs.toString()); } catch { /* vanished */ }
+      }
+    }
+  };
+  walk('cpp/include');
+  return hash.digest('hex');
+}
+
+/* One object per translation unit, rebuilt only when that file or a header is
+ * newer than it. The order is fixed so the linked bytes are stable. */
+function compileObjects(zig, { force = false } = {}) {
+  mkdirSync(OBJ_DIR, { recursive: true });
+  const headers = headerStamp();
+  const stampFile = join(OBJ_DIR, 'headers.stamp');
+  const previousHeaders = existsSync(stampFile) ? readFileSync(stampFile, 'utf8').trim() : '';
+  const headersChanged = previousHeaders !== headers;
+  const objects = [];
+  const rebuilt = [];
+  for (const source of CPP_SOURCES) {
+    const object = join(OBJ_DIR, basename(source).replace(/\.cpp$/, '.o'));
+    objects.push(object);
+    let fresh = !force && !headersChanged && existsSync(object);
+    if (fresh) {
+      const built = statSync(object).mtimeMs;
+      try { fresh = statSync(source).mtimeMs <= built; } catch { fresh = true; }
+    }
+    if (fresh) continue;
+    execFileSync(zig.cmd, [...zig.args, 'c++', '-c', ...compilerArgs(), source, '-o', object],
+      { stdio: 'inherit' });
+    rebuilt.push(source);
+  }
+  writeFileSync(stampFile, headers);
+  return { objects, rebuilt, headersChanged };
+}
+
+function linkArgs(objects, exports) {
+  return [
+    '-target', 'wasm32-freestanding',
+    '-nostdlib',
+    ...exports,
+    ...objects,
     '-o', 'wasm/fe_core_engine.wasm'
-  ], { stdio: 'inherit' });
-  copyFileSync('wasm/fe_core_engine.wasm', 'fe_core_engine.wasm');
-  console.log('Compiled C++20 Core Engine to wasm/fe_core_engine.wasm via Clang/Zig.');
+  ];
+}
+
+function compileAll(zig, exports) {
+  execFileSync(zig.cmd, [...zig.args, 'c++', '-std=c++20', '-O3', '-fno-builtin',
+    '-target', 'wasm32-freestanding', '-nostdlib', '-fno-exceptions', '-fno-rtti',
+    ...exports, ...CPP_SOURCES, '-o', 'wasm/fe_core_engine.wasm'], { stdio: 'inherit' });
+}
+
+/* The object cache is an optimisation, never a correctness claim: if anything
+ * about it disappoints us the answer is a single full command, which is what
+ * this script did before there was a cache. */
+function rebuild({ force = false } = {}) {
+  if (!zig) return false;
+  const exports = linkExportArgs();
+  try {
+    const { objects, rebuilt, headersChanged } = compileObjects(zig, { force });
+    const wanted = JSON.stringify({ exports, objects });
+    const previous = existsSync(LINK_FLAGS_FILE) ? readFileSync(LINK_FLAGS_FILE, 'utf8') : '';
+    if (rebuilt.length === 0 && previous === wanted) return { compiled: false };
+    /* The linker needs the objects to exist even when nothing was rebuilt, and
+       a changed export list means a fresh link, not a fresh compile. */
+    execFileSync(zig.cmd, [...zig.args, 'c++', ...linkArgs(objects, exports)], { stdio: 'inherit' });
+    writeFileSync(LINK_FLAGS_FILE, wanted);
+    return { compiled: true, rebuilt, headersChanged };
+  } catch (error) {
+    console.warn('Incremental C++ build could not be used (' + error.message.split('\n')[0] +
+      '); rebuilding every source in one command.');
+    compileAll(zig, exports);
+    return { compiled: true, fallback: true };
+  }
+}
+
+if (zig) {
+  const result = rebuild();
+  if (!result.compiled) {
+    console.log('C++ objects are up to date; artifact already matches the sources.');
+  } else {
+    copyFileSync('wasm/fe_core_engine.wasm', 'fe_core_engine.wasm');
+    if (result.rebuilt && result.rebuilt.length) {
+      console.log('Compiled ' + result.rebuilt.join(', ') + ' and linked wasm/fe_core_engine.wasm via Clang/Zig.');
+    } else {
+      console.log('Linked wasm/fe_core_engine.wasm via Clang/Zig.');
+    }
+  }
 } else {
   const stale = staleSources();
   if (stale.length && !process.env.FE_ALLOW_STALE_CPP) {
