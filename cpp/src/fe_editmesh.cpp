@@ -308,7 +308,7 @@ void putU32(uint8_t*& p, uint32_t v) {
 
 void putFloat(uint8_t*& p, float v) {
   uint32_t bits;
-  __builtin_memcpy(&bits, &v, 4);
+  bits = fe::float_bits(v);
   putU32(p, bits);
 }
 
@@ -322,7 +322,7 @@ uint32_t getU32(const uint8_t*& p) {
 float getFloat(const uint8_t*& p) {
   const uint32_t bits = getU32(p);
   float v;
-  __builtin_memcpy(&v, &bits, 4);
+  v = fe::bits_float(bits);
   return v;
 }
 
@@ -3651,8 +3651,14 @@ FE_EXPORT int32_t fe_edit_gizmo_begin(const float* clip, float cx, float cy, flo
   GZ.applied = 0.0f;
   float tipDepth = 0.0f, pivotDepth = 0.0f;
   GZ.startT = axisParam(clip, aspect, GZ.pivot, GZ.size, handle, cx, cy, tipDepth, pivotDepth);
-  float px, py, pd;
-  projectLocal(clip, GZ.pivot[0], GZ.pivot[1], GZ.pivot[2], px, py, pd);
+  float px = 0.0f, py = 0.0f, pd = 0.0f;
+  /* projectLocal() writes nothing and returns false when the pivot is at or
+     behind the eye. Reading px/py anyway is an uninitialized read, and the
+     gizmo would then start from a garbage angle. Nothing to drag from there. */
+  if (!projectLocal(clip, GZ.pivot[0], GZ.pivot[1], GZ.pivot[2], px, py, pd)) {
+    GZ.active = false;
+    return -1;
+  }
   const float mx = cx * aspect - px * aspect, my = cy - py;
   GZ.startAngle = fe::atan2f(my, mx);
   GZ.startDist = fe::sqrtf(mx * mx + my * my);
@@ -3668,8 +3674,8 @@ FE_EXPORT int32_t fe_edit_gizmo_begin(const float* clip, float cx, float cy, flo
    out[0] accumulated value, out[1] handle, out[2] space. */
 FE_EXPORT int32_t fe_edit_gizmo_drag(const float* clip, float cx, float cy, float aspect, float* out) {
   if (!GZ.active || GZ.handle < 0 || !clip || M.nv == 0) return -1;
-  float px, py, pd;
-  projectLocal(clip, GZ.pivot[0], GZ.pivot[1], GZ.pivot[2], px, py, pd);
+  float px = 0.0f, py = 0.0f, pd = 0.0f;
+  if (!projectLocal(clip, GZ.pivot[0], GZ.pivot[1], GZ.pivot[2], px, py, pd)) return -1;
   const float mx = cx * aspect - px * aspect, my = cy - py;
   const uint32_t axis = transformAxis(GZ.handle, GZ.space);
   if (GZ.space == 0u) {

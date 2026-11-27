@@ -53,45 +53,55 @@
     clearInterval(timer);
   }
 
-  engine.watchForHotReload = function watchForHotReload(options = {}) {
-    const interval = Math.max(500, Number(options.interval) || PROBE_MS);
+  /* This file loads before fe-cpp-engine.js - the WASM bridge is the biggest
+     file on the page and the boot sequence wants it last - so the bridge is
+     picked up when it arrives rather than assumed present. A microtask is
+     enough: scripts in one document are parsed and run in order, so by the
+     time this task yields, fe-cpp-engine.js has registered its global. (An
+     earlier version polled with setInterval, which silently never attaches in
+     any environment where timers are stubbed or throttled - and left the whole
+     feature dead with no error.) */
+  function start(options) {
+    const engine = currentEngine();
+    if (!engine || typeof engine.reload !== 'function') {
+      console.warn('[FEHot] the engine bridge is not loaded yet');
+      return null;
+    }
+    const interval = Math.max(500, Number(options?.interval) || PROBE_MS);
     started = true;
     clearInterval(timer);
     current = null;
     probe();
     timer = setInterval(probe, interval);
     return { stop, running: () => started };
-  };
-  engine.stopHotReloadWatch = stop;
+  }
 
-  /* This file loads before fe-cpp-engine.js - the WASM bridge is the biggest
-     file on the page and the boot sequence wants it last - so the engine is
-     picked up when it arrives rather than assumed present. */
   function attach(engine) {
     if (!engine || engine.__hotReloadAttached) return !!engine;
     engine.__hotReloadAttached = true;
-    engine.watchForHotReload = function watchForHotReload(options = {}) {
-      const interval = Math.max(500, Number(options.interval) || PROBE_MS);
-      started = true;
-      clearInterval(timer);
-      current = null;
-      probe();
-      timer = setInterval(probe, interval);
-      return { stop, running: () => started };
-    };
+    engine.watchForHotReload = start;
     engine.stopHotReloadWatch = stop;
-    globalThis.FEHotReload = { start: engine.watchForHotReload, stop, engine: () => engine };
-    /* Opt in either from the console or by opening the studio with ?hot=1. A
-       shipped page never polls; a developer's does. */
-    try {
-      if (typeof location !== 'undefined' && new URLSearchParams(location.search).has('hot')) engine.watchForHotReload();
-    } catch { /* no location: a worker or a test harness */ }
     return true;
   }
 
-  if (attach(globalThis.FECppEngine)) return;
-  let attempts = 0;
-  const timerId = setInterval(() => {
-    if (attach(globalThis.FECppEngine) || ++attempts > 200) clearInterval(timerId);
-  }, 25);
+  /* Available immediately, whichever order the scripts run in: `start()` is the
+     only thing that needs the bridge, and it looks the bridge up when called. */
+  globalThis.FEHotReload = {
+    start,
+    stop,
+    engine: () => currentEngine()
+  };
+
+  const kickOff = () => {
+    attach(currentEngine());
+    try {
+      if (typeof location !== 'undefined' && new URLSearchParams(location.search).has('hot')) start();
+    } catch { /* no location: a worker or a test harness */ }
+  };
+  /* Already loaded (this file moved after the bridge): attach now. Otherwise
+     the microtask above the parser's next task does it. */
+  if (!attach(currentEngine())) Promise.resolve().then(kickOff);
+  if (typeof globalThis.addEventListener === 'function') {
+    globalThis.addEventListener('load', kickOff, { once: true });
+  }
 })();

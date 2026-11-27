@@ -1,3 +1,11 @@
+/* The native suite checks its own setup by calling the kernels, so `assert`
+   must never be compiled out: a Release build defines NDEBUG, which would
+   delete the call along with the check and leave the test reading through a
+   pointer that was never allocated. Blender's own tests make the same
+   assumption; this makes it explicit instead of relying on the build type. */
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include "../include/fe_abi.h"
 #include "../include/fe_math.hpp"
 #include <assert.h>

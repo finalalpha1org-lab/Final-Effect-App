@@ -77,13 +77,29 @@ slot map - everything else lives in three.js and does not move), and re-runs the
 modifier stack. Edit Mode is re-uploaded instead, because the newer kernel does
 not own the older one's vertex table.
 
-## Native CMake Build (Desktop / Android NDK / iOS)
+## Native CMake Build (Windows / macOS / Linux)
+
+The same engine that compiles to a freestanding wasm32 module also builds as a
+native static library and runs its unit tests on the host toolchain - MSVC on
+Windows, GCC or Clang everywhere else. There is one source list
+(`cpp/sources.cmake`, generated from the wasm build's own list and checked for
+drift) so the two builds cannot disagree about which kernels exist.
 
 ```bash
-cmake -B build-native -DFE_BUILD_TESTS=ON
-cmake --build build-native --config Release
-ctest --test-dir build-native --output-on-failure
+cmake -S . -B build-native -DCMAKE_BUILD_TYPE=Release -DFE_WARNINGS_AS_ERRORS=ON
+cmake --build build-native --parallel
+ctest --test-dir build-native --output-on-failure      # suites + header hygiene
+cmake --install build-native --prefix /usr/local       # lib + headers + FE::Core target
 ```
+
+Options: `-DFE_BUILD_TESTS=OFF`, `-DFE_WARNINGS_AS_ERRORS=ON`, `-DFE_BUILD_SHARED=ON`.
+CI builds the matrix - `g++`, `clang++` and `cl` (MSVC) - and fails on any
+warning, because a warning in one compiler is how a Windows-only break gets in.
+
+Portability lives in one header, `cpp/include/fe_portable.hpp`: every compiler
+builtin the engine needs is named there and implemented per compiler family, so
+a kernel never calls `__builtin_*` itself (`tests/cpp-build-parity.test.mjs`
+enforces it, and compiles the MSVC branch against a stub on any machine).
 
 ## Licence
 

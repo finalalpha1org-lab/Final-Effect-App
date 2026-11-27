@@ -16,13 +16,19 @@
 
 #include <stdint.h>
 
+#include "fe_portable.hpp"
+
 namespace fe {
 
-inline double floor64(double x) { return __builtin_floor(x); }
-inline double trunc64(double x) { return __builtin_trunc(x); }
-inline double fabs64(double x) { return __builtin_fabs(x); }
-inline double sqrt64(double x) { return __builtin_sqrt(x); }
-inline bool isfinite64(double x) { return __builtin_isfinite(x); }
+inline double floor64(double x) { return hardware_floor(x); }
+inline double trunc64(double x) { return hardware_trunc(x); }
+inline double fabs64(double x) { return hardware_fabs(x); }
+inline double sqrt64(double x) { return hardware_sqrt(x); }
+inline bool isfinite64(double x) {
+  /* Asking the value itself keeps this portable: a NaN compares false against
+     everything, and both infinities are equal to their own doubled value. */
+  return x == x && x - x == 0.0;
+}
 
 constexpr double kLn2 = 0.6931471805599453094172321;
 constexpr double kInvLn2 = 1.4426950408889634073599247;
@@ -31,22 +37,22 @@ constexpr double kSqrtHalf = 0.70710678118654752440;
 /* 2^k for an integer k, built by writing the exponent field directly. */
 inline double pow2i(int32_t k) {
   if (k < -1022) return 0.0;
-  if (k > 1023) return __builtin_inf();
+  if (k > 1023) return inf();
   const uint64_t bits = static_cast<uint64_t>(static_cast<int64_t>(k) + 1023) << 52;
   double out;
-  __builtin_memcpy(&out, &bits, sizeof(out));
+  out = bits_double(bits);
   return out;
 }
 
 /* x - trunc(x / y) * y, with the same sign behaviour as C's fmod / JS `%`. */
 inline double fmod64(double x, double y) {
-  if (y == 0.0 || !isfinite64(x) || !(y == y)) return __builtin_nan("");
+  if (y == 0.0 || !isfinite64(x) || !(y == y)) return nan();
   return x - trunc64(x / y) * y;
 }
 
 inline double exp64(double x) {
   if (!(x == x)) return x;                       /* NaN */
-  if (x > 709.782712893384) return __builtin_inf();
+  if (x > 709.782712893384) return inf();
   if (x < -745.1332191019411) return 0.0;
   const double k = floor64(x * kInvLn2 + 0.5);
   const double r = x - k * kLn2;                 /* |r| <= 0.3466 */
@@ -67,13 +73,11 @@ inline double expm164(double x) {
 }
 
 inline double log64(double x) {
-  if (!(x > 0.0)) return x == 0.0 ? -__builtin_inf() : __builtin_nan("");
-  uint64_t bits;
-  __builtin_memcpy(&bits, &x, sizeof(bits));
+  if (!(x > 0.0)) return x == 0.0 ? -inf() : nan();
+  uint64_t bits = double_bits(x);
   int32_t e = static_cast<int32_t>((bits >> 52) & 0x7FFu) - 1023;
   bits = (bits & 0x000FFFFFFFFFFFFFull) | 0x3FF0000000000000ull;
-  double m;
-  __builtin_memcpy(&m, &bits, sizeof(m));        /* m in [1, 2) */
+  double m = bits_double(bits);                  /* in [1, 2) */
   if (m > 1.4142135623730951) {
     m *= 0.5;
     e += 1;

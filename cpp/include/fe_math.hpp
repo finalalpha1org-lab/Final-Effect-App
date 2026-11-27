@@ -4,6 +4,8 @@
 #include <stdint.h>
 #include <stddef.h>
 
+#include "fe_portable.hpp"
+
 namespace fe {
 
 constexpr float kPi      = 3.14159265358979323846f;
@@ -14,12 +16,14 @@ constexpr float kDeg2Rad = kPi / 180.0f;
 constexpr float kRad2Deg = 180.0f / kPi;
 constexpr float kEps     = 1e-6f;
 
-/* ---- Hardware-intrinsic & freestanding-safe scalar math ---- */
-inline float absf(float x)   { return __builtin_fabsf(x); }
-inline float sqrtf(float x)  { return x > 0.0f ? __builtin_sqrtf(x) : 0.0f; }
-inline float floorf(float x) { return __builtin_floorf(x); }
-inline float ceilf(float x)  { return __builtin_ceilf(x); }
-inline bool  isfinitef(float x) { return __builtin_isfinite(x); }
+/* ---- Hardware-intrinsic & freestanding-safe scalar math ----
+   absf/isfinitef come from fe_portable.hpp, which is where the compiler
+   vocabulary lives; sqrtf/floorf/ceilf are written out so the negative and
+   rounding behaviour is the engine's own decision rather than the C library's
+   (the wasm build has no C library). */
+inline float sqrtf(float x)  { return x > 0.0f ? hardware_sqrtf(x) : 0.0f; }
+inline float floorf(float x) { return static_cast<float>(hardware_floor(static_cast<double>(x))); }
+inline float ceilf(float x)  { return static_cast<float>(hardware_ceil(static_cast<double>(x))); }
 
 inline float minf(float a, float b) { return a < b ? a : b; }
 inline float maxf(float a, float b) { return a > b ? a : b; }
@@ -75,16 +79,8 @@ inline float atan2f(float y, float x) {
 }
 
 /* IEEE-754 bit-cast helpers for fast exp2/log2/pow */
-inline uint32_t float_to_bits(float f) {
-  uint32_t u;
-  __builtin_memcpy(&u, &f, sizeof(u));
-  return u;
-}
-inline float bits_to_float(uint32_t u) {
-  float f;
-  __builtin_memcpy(&f, &u, sizeof(f));
-  return f;
-}
+inline uint32_t float_to_bits(float f) { return float_bits(f); }
+inline float bits_to_float(uint32_t u) { return bits_float(u); }
 
 inline float exp2f(float x) {
   x = clampf(x, -126.0f, 126.0f);

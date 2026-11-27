@@ -52,7 +52,7 @@ double lerpd(double a, double b, double t) { return a + (b - a) * t; }
 
 /* Math.min(limit, Math.floor(f)) || 0, without the JavaScript coercion. */
 uint32_t clamp_index(double f, uint32_t limit) {
-  const double fl = __builtin_floor(f);
+  const double fl = fe::hardware_floor(f);
   if (!(fl > 0.0)) return 0;
   if (fl >= static_cast<double>(limit)) return limit;
   return static_cast<uint32_t>(fl);
@@ -243,10 +243,10 @@ FE_EXPORT int32_t fe_volatlas_frame_at(uint32_t frames, double fps, double secon
   const double span = frames > 1 ? static_cast<double>(frames - 1) : 1.0;
   double phase = (seconds * rate * speed) / span;
   if (!isfinitef(phase)) phase = 0.0;
-  double wrap = phase - 2.0 * __builtin_trunc(phase / 2.0); /* fmod(phase, 2) */
-  const double wave = __builtin_fabs(wrap - 1.0);            /* 1 -> 0 -> 1 */
+  const double wrap = phase - 2.0 * fe::hardware_trunc(phase / 2.0); /* fmod(phase, 2) */
+  const double wave = fe::hardware_fabs(wrap - 1.0);            /* 1 -> 0 -> 1 */
   const double pos = (1.0 - wave) * span;
-  const double fa = __builtin_floor(pos);
+  const double fa = fe::hardware_floor(pos);
   const int32_t a = static_cast<int32_t>(fa);
   const int32_t limit = frames > 1 ? static_cast<int32_t>(frames - 1) : 0;
   const int32_t b = (a + 1) > limit ? limit : a + 1;
