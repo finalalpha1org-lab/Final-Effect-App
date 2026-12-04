@@ -1,10 +1,11 @@
 /* Bumped whenever the shipped shell changes so installed clients drop stale
    copies of index.html / the wasm artifact on activate. */
-const CACHE_NAME = 'final-effect-cpp-v46';
+const CACHE_NAME = 'final-effect-cpp-v77';
 const CORE_ASSETS = [
   './',
   './index.html',
   './fe-cpp-engine.js',
+  './fe-hot-reload.js',
   './fe_core_engine.wasm',
   './fe-icons.js',
   './fe-taa.js',

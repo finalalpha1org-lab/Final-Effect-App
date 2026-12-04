@@ -43,7 +43,11 @@ int32_t reserve_text(uint32_t bytes) {
 
 bool append(const void* data, uint32_t length) {
   if (g_length + length > g_capacity) return false;
-  __builtin_memcpy(g_text + g_length, data, length);
+  /* A byte copy, not a type pun: written out because <string.h> does not exist
+     in the freestanding build and because the length is runtime. */
+  uint8_t* dst = reinterpret_cast<uint8_t*>(g_text) + g_length;
+  const uint8_t* src = static_cast<const uint8_t*>(data);
+  for (uint32_t i = 0; i < length; ++i) dst[i] = src[i];
   g_length += length;
   return true;
 }
@@ -86,13 +90,13 @@ bool append_u64(uint64_t value) {
  * JavaScript prints that number. Rounding is done with floor(x + 0.5), which is
  * what Math.round does for the negative halves too. */
 bool append_float(double value) {
-  if (!__builtin_isfinite(value)) return append_char('0');
+  if (!fe::isfinitef(value)) return append_char('0');
   const double scaled = value * 1e6;
   /* Outside this range the fixed-point form stops being exact; such a
      coordinate is not a mesh, so it is emitted as 0 rather than as a wrong
      number. */
   if (!(scaled > -9.0e15) || !(scaled < 9.0e15)) return append_char('0');
-  const int64_t units = static_cast<int64_t>(__builtin_floor(scaled + 0.5));
+  const int64_t units = static_cast<int64_t>(fe::hardware_floor(scaled + 0.5));
   if (units == 0) return append_char('0');
 
   const bool negative = units < 0;

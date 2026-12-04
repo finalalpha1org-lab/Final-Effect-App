@@ -46,6 +46,8 @@ test('native C++20 unit test suite compiles and passes under g++ when present', 
     'cpp/src/fe_renderer.cpp',
     'cpp/src/fe_sculpt_touch.cpp',
     'cpp/src/fe_simulation.cpp',
+    'cpp/src/fe_flip.cpp',
+    'cpp/src/fe_polyfill.cpp',
     'cpp/tests/fe_core_tests.cpp',
     '-o', '/tmp/fe_core_test_bin'
   ], { stdio: 'pipe' });
@@ -200,6 +202,7 @@ test('standalone 1-file portable build embeds C++20 WASM and passes the live sel
     simulationCore: 'window.__simStub = true;',
     modifierEngine: 'window.__modStub = true;',
     feCppEngine: bridge,
+    feHotReload: readFileSync(appPath('fe-hot-reload.js'), 'utf8'),
     cppWasmBase64: b64,
     simWasmBase64: 'AA=='
   });

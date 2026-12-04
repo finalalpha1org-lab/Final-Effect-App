@@ -54,3 +54,28 @@ test('the server resolves a real page from the repository', () => {
   assert.ok(html && html.endsWith('index.html'));
   assert.ok(wasm && wasm.endsWith('fe_core_engine.wasm'));
 });
+
+/* The dev server's one extra route: the artifact stamp the hot reload polls. */
+test('the preview server reports the artifact stamp it would serve', async (t) => {
+  const http = await import('node:http');
+  const { server, engineStamp } = await import('../scripts/preview-server.mjs');
+  const stamp = engineStamp();
+  assert.ok(stamp && stamp.bytes > 1000, 'a stamp needs a real artifact behind it');
+  assert.equal(stamp.file, 'fe_core_engine.wasm');
+  await new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  t.after(() => server.close());
+  const { port } = server.address();
+  const body = await new Promise((resolve, reject) => {
+    http.get({ host: '127.0.0.1', port, path: '/__engine-stamp' }, (res) => {
+      let text = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk) => { text += chunk; });
+      res.on('end', () => resolve({ status: res.statusCode, text, type: res.headers['content-type'] }));
+    }).on('error', reject);
+  });
+  assert.equal(body.status, 200);
+  assert.match(body.type, /application\/json/);
+  assert.deepEqual(JSON.parse(body.text), stamp);
+});

@@ -6,31 +6,66 @@ on:
     paths:
       - 'cpp/**'
       - 'CMakeLists.txt'
+      - 'cmake/**'
       - '.github/workflows/build-cpp-core.yml'
   pull_request:
     paths:
       - 'cpp/**'
       - 'CMakeLists.txt'
+      - 'cmake/**'
   workflow_dispatch:
 
 jobs:
-  cpp-core-engine:
+  # The engine is built by four toolchains and they must all agree. This job is
+  # the matrix: the same CMakeLists.txt, the same cpp/sources.cmake, a different
+  # compiler per cell. MSVC is a first-class target, not a "should work".
+  native:
+    name: Native (${{ matrix.os }}, ${{ matrix.cxx }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, cxx: g++,     cc: gcc }
+          - { os: ubuntu-latest, cxx: clang++, cc: clang }
+          - { os: macos-latest,  cxx: clang++, cc: clang }
+          - { os: windows-latest, cxx: cl,     cc: cl }   # MSVC, Ninja generator
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Configure
+        run: >
+          cmake -S . -B build-native
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
+          -DCMAKE_C_COMPILER=${{ matrix.cc }}
+          -DFE_WARNINGS_AS_ERRORS=ON
+
+      - name: Build
+        run: cmake --build build-native --config Release --parallel 4
+
+      - name: Test
+        run: ctest --test-dir build-native -C Release --output-on-failure
+
+  wasm:
+    name: Freestanding wasm32 artifact
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v6
+      - uses: actions/checkout@v6
 
-      - name: Build & run native C++20 Core Engine unit tests
+      # The canonical artifact build: every source, the export list, and a
+      # freestanding check (0 imports). It also refuses a source list that has
+      # drifted from cpp/sources.cmake, which is the one way the browser and
+      # native builds could disagree about which kernels exist.
+      - name: Compile and validate
         run: |
-          cmake -S . -B build-native -DCMAKE_BUILD_TYPE=Release
-          cmake --build build-native --parallel 2
-          ctest --test-dir build-native --output-on-failure
-
-      - name: Compile freestanding WebAssembly artifact via Clang/Zig
-        run: |
-          # Build through the canonical script: it compiles *every* source file
-          # and validates the required export list, so a partial source list can
-          # never ship an engine that is missing the modifier/volume ABI.
           pip install ziglang
           python3 -m ziglang version
           node scripts/build-cpp-wasm.mjs
+
+      - name: The artifact is the one in the repository
+        run: |
+          # A rebuild that changes the bytes means the checked-in artifact was
+          # stale. It is allowed to differ only if the sources were touched,
+          # which in CI they never are.
+          git diff --exit-code -- wasm/fe_core_engine.wasm cpp/sources.cmake

@@ -42,6 +42,7 @@ if (hasPublicDir) {
     "fe-project.js",
     "simulationCore.js",
     "simulation_solver.wasm",
+    "fe-hot-reload.js",
     "fe-cpp-engine.js",
     "fe_core_engine.wasm",
     "manifest.webmanifest",
@@ -119,6 +120,7 @@ const minifiableJs = [
   "fe-poly.js",
   "fe-project.js",
   "simulationCore.js",
+  "fe-hot-reload.js",
   "fe-cpp-engine.js",
 ];
 
@@ -177,6 +179,7 @@ const WORKSPACE_SCRIPTS = [
   "modifier-engine.js",
   "fe-poly.js",
   "fe-project.js",
+  "fe-hot-reload.js",
   "fe-cpp-engine.js",
 ];
 
@@ -269,6 +272,7 @@ const standaloneAppHtml = createStandaloneAppHtml(
     simulationCore: readFileSync(srcPath("simulationCore.js"), "utf8"),
     modifierEngine: readFileSync(srcPath("modifier-engine.js"), "utf8"),
     feCppEngine: readFileSync(srcPath("fe-cpp-engine.js"), "utf8"),
+    feHotReload: readFileSync(srcPath("fe-hot-reload.js"), "utf8"),
     renderCapture: readFileSync(srcPath("render-capture.js"), "utf8"),
     renderPreview: readFileSync(srcPath("render-preview.js"), "utf8"),
     renderExport: readFileSync(srcPath("render-export.js"), "utf8"),

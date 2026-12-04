@@ -150,8 +150,8 @@ void bake_block(const double* m, const double* nm, uint32_t vertex_base) {
       const double oz = nm[6] * nx + nm[7] * ny + nm[8] * nz;
       /* Math.hypot(...) || 1: a zero-length normal stays zero, it is not
        * divided by a zero length. */
-      double len = __builtin_sqrt(ox * ox + oy * oy + oz * oz);
-      if (!(len > 0.0) || !isfinitef(len)) len = 1.0;
+      double len = fe::hardware_sqrt(ox * ox + oy * oy + oz * oz);
+      if (!(len > 0.0) || !fe::isfinitef(static_cast<float>(len))) len = 1.0;
       float* ndst = g_out_nrm.ptr + static_cast<size_t>(vertex_base + i) * 3;
       ndst[0] = static_cast<float>(ox / len);
       ndst[1] = static_cast<float>(oy / len);
