@@ -1631,7 +1631,302 @@ export function smoothGeometry(geometry,{factor=.6,iterations=3,preserveVolume=f
       next[i*3]=THREE.MathUtils.lerp(p.getX(i),avg.x,fi);next[i*3+1]=THREE.MathUtils.lerp(p.getY(i),avg.y,fi);next[i*3+2]=THREE.MathUtils.lerp(p.getZ(i),avg.z,fi)}
     p.array.set(next);p.needsUpdate=true}
   g.computeVertexNormals();return updateBounds(g)}
-export function weightedNormalGeometry(geometry,{weight=50,keepSharp=true}={}){const g=geometry.clone(),p=g.attributes.position,idx=sourceIndices(g),out=new Float32Array(p.count*3),blend=clamp(weight/100,0,1);for(let i=0;i+2<idx.length;i+=3){const ia=idx[i],ib=idx[i+1],ic=idx[i+2],a=new THREE.Vector3(p.getX(ia),p.getY(ia),p.getZ(ia)),b=new THREE.Vector3(p.getX(ib),p.getY(ib),p.getZ(ib)),c=new THREE.Vector3(p.getX(ic),p.getY(ic),p.getZ(ic)),cross=new THREE.Vector3().crossVectors(b.clone().sub(a),c.clone().sub(a)),area=cross.length()*.5;if(area<1e-12)continue;const face=cross.normalize();for(const [id,u,v]of [[ia,b,c],[ib,c,a],[ic,a,b]]){const e1=u.clone().sub(new THREE.Vector3(p.getX(id),p.getY(id),p.getZ(id))).normalize(),e2=v.clone().sub(new THREE.Vector3(p.getX(id),p.getY(id),p.getZ(id))).normalize(),angle=Math.acos(clamp(e1.dot(e2),-1,1)),w=angle*((1-blend)+blend*area);out[id*3]+=face.x*w;out[id*3+1]+=face.y*w;out[id*3+2]+=face.z*w}}const old=g.attributes.normal;for(let i=0;i<p.count;i++){let n=new THREE.Vector3(out[i*3],out[i*3+1],out[i*3+2]);if(n.lengthSq()<1e-12&&old)n.fromBufferAttribute(old,i);n.normalize();if(keepSharp&&old){const original=new THREE.Vector3().fromBufferAttribute(old,i);if(original.lengthSq()>0&&n.dot(original)<.5)n.copy(original)}out[i*3]=n.x;out[i*3+1]=n.y;out[i*3+2]=n.z}g.setAttribute('normal',new THREE.BufferAttribute(out,3));return updateBounds(g)}
+/* Weighted Normal, ported from MOD_weighted_normal.cc (cpp/src/fe_modifiers.cpp,
+   fe_mod_weighted_normal).  The same three passes as upstream:
+
+     1. one value per face (FACE_AREA) or per corner (CORNER_ANGLE = pi - the
+        interior angle, FACE_AREA_WITH_ANGLE = that times the face area),
+        sorted DESCENDING;
+     2. per item - a vertex, or one smooth fan when keepSharp - walk that list
+        adding `faceNormal * value / weight^loops`, where loops counts how many
+        times the value has differed from the last by more than thresh;
+     3. normalize; an item shorter than 1e-6 keeps the computed normal.
+
+   weight is Blender's 1..100 integer: /50, pinned at SHRT_MAX for 100 and
+   1/SHRT_MAX for 1, then (w-1)*25 while that is above 1. A vertex group is a
+   *membership* test - (in group) != invert - not a multiplier. */
+export function weightedNormalGeometry(geometry,{weight=50,mode='Face Area',thresh=0.01,keepSharp=true,
+                                               vertexWeights=null,invertVertexGroup=false}={}){
+  assertPositions(geometry);
+  const modeIndex = { 'Face Area':0, 'Corner Angle':1, 'Face Area & Angle':2 }[mode];
+  if(modeIndex===undefined) throw new Error(`Weighted Normal: unknown weighting mode "${mode}"`);
+  const wUi = clamp(Math.round(Number(weight)),1,100);
+  const thr = Math.max(0,Number(thresh)||0);
+  /* Both branches can add vertices: keepSharp gives every (vertex, smooth fan)
+     pair its own, and the flat-face pass that ends the !keepSharp branch splits
+     a corner off whenever a flat face meets a smooth one. Without the room the
+     kernel does the safe thing and leaves the mesh unsplit - which reads as
+     "Keep Sharp does nothing" and, worse, leaves a flat face's normal on a
+     vertex it shares with smooth ones. `v + t * 3` is the reservation
+     fe_mod_shade() already asks for (every corner of every flat face); above
+     the caps runCppKernel declines and the JS fallback below runs instead. */
+  const viaCpp = runCppKernel(geometry, (v,t)=>[v + t * 3, t],
+    exp=>exp.fe_mod_weighted_normal(modeIndex,wUi,thr,keepSharp?1:0,invertVertexGroup?1:0),
+    null,vertexWeights);
+  if(viaCpp)return viaCpp;
+  return weightedNormalFallback(geometry,{modeIndex,wUi,thresh:thr,keepSharp,vertexWeights,invertVertexGroup});
+}
+
+/* The JS fallback: same arithmetic, same order, same item bookkeeping as
+   fe_mod_weighted_normal().  It exists for the case the wasm core cannot take
+   the mesh (an attribute the session does not carry, or the arena refusing the
+   size) - not as a different approximation, which is what it used to be. */
+function weightedNormalFallback(geometry,{modeIndex,wUi,thresh,keepSharp,vertexWeights,invertVertexGroup}){
+  const g = geometry.clone();
+  const p = g.attributes.position;
+  const idx = sourceIndices(g);
+  const cornerCount = idx.length;
+  const triCount = cornerCount / 3;
+  const vCount = p.count;
+
+  /* --- weight, modify_mesh() --- */
+  let wf = wUi / 50;
+  if(wUi === 100) wf = 32767;
+  else if(wUi === 1) wf = 1 / 32767;
+  else if((wf - 1) * 25 > 1) wf = (wf - 1) * 25;
+  if(!(wf > 0)) wf = 1;
+
+  /* --- face normals, areas, and the ModePair list --- */
+  const faceN = new Float64Array(triCount * 3), faceA = new Float64Array(triCount);
+  for(let f = 0; f < triCount; f++){
+    const ia = idx[f * 3], ib = idx[f * 3 + 1], ic = idx[f * 3 + 2];
+    const ax = p.getX(ia), ay = p.getY(ia), az = p.getZ(ia);
+    const e1x = p.getX(ib) - ax, e1y = p.getY(ib) - ay, e1z = p.getZ(ib) - az;
+    const e2x = p.getX(ic) - ax, e2y = p.getY(ic) - ay, e2z = p.getZ(ic) - az;
+    const cx = e1y * e2z - e1z * e2y, cy = e1z * e2x - e1x * e2z, cz = e1x * e2y - e1y * e2x;
+    const len = Math.hypot(cx, cy, cz);
+    faceA[f] = len * 0.5;
+    if(len > 1e-20){ faceN[f * 3] = cx / len; faceN[f * 3 + 1] = cy / len; faceN[f * 3 + 2] = cz / len; }
+    else { faceN[f * 3] = 0; faceN[f * 3 + 1] = 1; faceN[f * 3 + 2] = 0; }
+  }
+  const pairs = new Array(modeIndex === 0 ? triCount : cornerCount);
+  if(modeIndex === 0){
+    for(let f = 0; f < triCount; f++) pairs[f] = { val: faceA[f], index: f };
+  } else {
+    for(let f = 0; f < triCount; f++){
+      const v = [idx[f * 3], idx[f * 3 + 1], idx[f * 3 + 2]];
+      for(let k = 0; k < 3; k++){
+        const o = v[k], a = v[(k + 1) % 3], b = v[(k + 2) % 3];
+        const e1x = p.getX(a) - p.getX(o), e1y = p.getY(a) - p.getY(o), e1z = p.getZ(a) - p.getZ(o);
+        const e2x = p.getX(b) - p.getX(o), e2y = p.getY(b) - p.getY(o), e2z = p.getZ(b) - p.getZ(o);
+        const l1 = Math.hypot(e1x, e1y, e1z), l2 = Math.hypot(e2x, e2y, e2z);
+        let val = 0;
+        if(l1 > 0 && l2 > 0){
+          const cos = clamp((e1x * e2x + e1y * e2y + e1z * e2z) / (l1 * l2), -1, 1);
+          /* cornerAngle() in the kernel is atan2(sqrt(1-cosa^2), cosa); using
+             the same form keeps this bit-comparable with the C++ path where
+             Math.acos and the kernel's polynomial disagree in the last digit. */
+          val = Math.PI - Math.atan2(Math.sqrt(Math.max(0, 1 - cos * cos)), cos);
+        }
+        const corner = f * 3 + k;
+        pairs[corner] = { val: modeIndex === 1 ? val : val * faceA[f], index: corner };
+      }
+    }
+  }
+  pairs.sort((x, y) => y.val - x.val);
+
+  /* --- find() over corners, and the smooth-fan numbering keepSharp needs --- */
+  let parent = null, spaceOfRoot = null;
+  const find = (i) => { while(parent[i] !== i){ parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
+  if(keepSharp){
+    parent = new Int32Array(cornerCount);
+    for(let c = 0; c < cornerCount; c++) parent[c] = c;
+    const edges = new Map();
+    for(let f = 0; f < triCount; f++){
+      const tri = [idx[f * 3], idx[f * 3 + 1], idx[f * 3 + 2]];
+      for(let k = 0; k < 3; k++){
+        const va = tri[k], vb = tri[(k + 1) % 3];
+        const key = va < vb ? `${va}:${vb}` : `${vb}:${va}`;
+        const rec = edges.get(key);
+        if(rec) rec.faces.push(f); else edges.set(key, { a: va, b: vb, faces: [f] });
+      }
+    }
+    const faceFlags = g.userData?.feFaceShading;
+    const isSmooth = (faceIndex) => !faceFlags || !faceFlags.length ? true : !!faceFlags[faceIndex];
+    for(const e of edges.values()){
+      if(e.faces.length !== 2) continue;            /* boundary or non-manifold */
+      const [f0, f1] = e.faces;
+      /* Only two *smooth* faces share a fan. A flat face's corner is its own
+         fan, which is what keeps a flat face on its own normal - the same rule
+         the kernel applies (and, with no sharp_edge attribute in the session,
+         the only boundary there is). */
+      if(!isSmooth(f0) || !isSmooth(f1)) continue;
+      for(const end of [e.a, e.b]){
+        let c0 = -1, c1 = -1;
+        for(let k = 0; k < 3; k++){
+          if(idx[f0 * 3 + k] === end) c0 = f0 * 3 + k;
+          if(idx[f1 * 3 + k] === end) c1 = f1 * 3 + k;
+        }
+        if(c0 < 0 || c1 < 0) continue;
+        const ra = find(c0), rb = find(c1);
+        if(ra !== rb) parent[rb] = ra;
+      }
+    }
+    spaceOfRoot = new Map();
+    for(let c = 0; c < cornerCount; c++){
+      const r = find(c);
+      if(!spaceOfRoot.has(r)) spaceOfRoot.set(r, spaceOfRoot.size);
+    }
+  }
+  const items = Array.from({length: keepSharp ? spaceOfRoot.size : vCount},
+                           () => ({ n: [0, 0, 0], loops: 0, curr: 0 }));
+  const itemFor = keepSharp ? (corner) => items[spaceOfRoot.get(find(corner))] : (corner) => items[idx[corner]];
+
+  /* --- aggregate_item_normal(), in the sorted order --- */
+  const hasGroup = !!vertexWeights && vertexWeights.length === vCount;
+  const cached = new Float64Array(128).fill(-1);
+  for(const pair of pairs){
+    const face = modeIndex === 0 ? pair.index : (pair.index / 3) | 0;
+    const first = modeIndex === 0 ? 0 : pair.index % 3;
+    const last = modeIndex === 0 ? 3 : first + 1;
+    for(let k = first; k < last; k++){
+      const mv = idx[face * 3 + k];
+      if(hasGroup){
+        const inGroup = vertexWeights[mv] > 0;
+        if(inGroup === !!invertVertexGroup) continue;
+      }
+      const item = itemFor(face * 3 + k);
+      if(item.curr === 0) item.curr = pair.val;
+      if(!(Math.abs(item.curr - pair.val) <= thresh)){ item.loops++; item.curr = pair.val; }
+      const loops = item.loops;
+      if(loops < 128 && cached[loops] < 0) cached[loops] = 1 / Math.pow(wf, loops);
+      const inv = loops < 128 ? cached[loops] : 1 / Math.pow(wf, loops);
+      const scale = pair.val * inv;
+      item.n[0] += faceN[face * 3] * scale;
+      item.n[1] += faceN[face * 3 + 1] * scale;
+      item.n[2] += faceN[face * 3 + 2] * scale;
+    }
+  }
+  for(const item of items){
+    const len = Math.hypot(item.n[0], item.n[1], item.n[2]);
+    if(len < 1e-6){ item.n[0] = item.n[1] = item.n[2] = 0; }
+    else { item.n[0] /= len; item.n[1] /= len; item.n[2] /= len; }
+  }
+
+  /* --- emit a: one normal per vertex, then break the flat faces away ---
+     This is applyFaceShading() in the kernel: a face flagged flat is faced out
+     on its own normal, and a vertex it shares with a smooth face is duplicated
+     so the two can disagree. The dot threshold, the order of the split and the
+     face normal itself all match the kernel so the two stay comparable. */
+  g.computeVertexNormals();
+  const nrm = g.attributes.normal;
+  if(!keepSharp){
+    const weighted = new Float32Array(vCount * 3);
+    for(let i = 0; i < vCount * 3; i++) weighted[i] = nrm.array[i];
+    for(let i = 0; i < vCount; i++){
+      const item = items[i];
+      if(item.n[0] === 0 && item.n[1] === 0 && item.n[2] === 0) continue;
+      weighted[i * 3] = item.n[0]; weighted[i * 3 + 1] = item.n[1]; weighted[i * 3 + 2] = item.n[2];
+    }
+    const faceFlags = g.userData?.feFaceShading;
+    const isFlat = (faceIndex) => !!faceFlags && faceFlags.length === triCount && !faceFlags[faceIndex];
+    const faceNormal = (f) => {
+      const a = idx[f * 3], b = idx[f * 3 + 1], c = idx[f * 3 + 2];
+      const e1 = new THREE.Vector3(p.getX(b) - p.getX(a), p.getY(b) - p.getY(a), p.getZ(b) - p.getZ(a));
+      const e2 = new THREE.Vector3(p.getX(c) - p.getX(a), p.getY(c) - p.getY(a), p.getZ(c) - p.getZ(a));
+      return new THREE.Vector3().crossVectors(e1, e2).normalize();
+    };
+    const split = new Uint8Array(triCount);
+    let extra = 0;
+    for(let f = 0; f < triCount; f++){
+      if(!isFlat(f)) continue;
+      const n = faceNormal(f);
+      for(let k = 0; k < 3; k++){
+        const v = idx[f * 3 + k];
+        const d = n.x * weighted[v * 3] + n.y * weighted[v * 3 + 1] + n.z * weighted[v * 3 + 2];
+        if(d < 0.9995){ split[f] = 1; ++extra; break; }
+      }
+    }
+    const total = vCount + extra * 3;
+    const outPos = new Float32Array(total * 3), outNrm = new Float32Array(total * 3);
+    const outUv = g.attributes.uv ? new Float32Array(total * 2) : null;
+    outPos.set(p.array.subarray(0, vCount * 3));
+    outNrm.set(weighted);
+    if(outUv) outUv.set(g.attributes.uv.array.subarray(0, vCount * 2));
+    const outIdx = new Uint32Array(idx);
+    let next = vCount;
+    for(let f = 0; f < triCount; f++){
+      if(!isFlat(f)) continue;
+      const n = faceNormal(f);
+      if(!split[f]){
+        for(let k = 0; k < 3; k++){
+          const v = idx[f * 3 + k];
+          outNrm[v * 3] = n.x; outNrm[v * 3 + 1] = n.y; outNrm[v * 3 + 2] = n.z;
+        }
+        continue;
+      }
+      for(let k = 0; k < 3; k++){
+        const v = idx[f * 3 + k], nv = next++;
+        outPos[nv * 3] = p.getX(v); outPos[nv * 3 + 1] = p.getY(v); outPos[nv * 3 + 2] = p.getZ(v);
+        if(outUv){ outUv[nv * 2] = g.attributes.uv.getX(v); outUv[nv * 2 + 1] = g.attributes.uv.getY(v); }
+        outNrm[nv * 3] = n.x; outNrm[nv * 3 + 1] = n.y; outNrm[nv * 3 + 2] = n.z;
+        outIdx[f * 3 + k] = nv;
+      }
+    }
+    const flatOut = new THREE.BufferGeometry();
+    flatOut.setAttribute('position', new THREE.Float32BufferAttribute(outPos, 3));
+    flatOut.setAttribute('normal', new THREE.Float32BufferAttribute(outNrm, 3));
+    if(outUv) flatOut.setAttribute('uv', new THREE.Float32BufferAttribute(outUv, 2));
+    flatOut.setIndex(new THREE.BufferAttribute(outIdx, 1));
+    if(faceFlags && faceFlags.length === triCount) flatOut.userData = { ...(g.userData || {}), feFaceShading: faceFlags };
+    return updateBounds(flatOut);
+  }
+
+  /* --- emit b: one normal per smooth fan.  Corners in different fans have to
+     stop sharing a vertex, so the mesh is rebuilt with the fans split.
+     The slot rule is the kernel's, bit for bit: a vertex's first fan keeps the
+     vertex index itself and later fans are appended after the input vertices.
+     Numbering them in corner order instead would be the same mesh with a
+     different vertex order, and then the C++ result and the fallback could not
+     be compared - which is the whole point of having the fallback. --- */
+  const slotOfCorner = new Int32Array(cornerCount).fill(-1);
+  let next = vCount;
+  for(let c = 0; c < cornerCount; c++){
+    const mv = idx[c];
+    let slot = -1, vertexSeen = false;
+    for(let p2 = 0; p2 < c; p2++){
+      if(idx[p2] !== mv) continue;
+      vertexSeen = true;
+      if(find(p2) === find(c)){ slot = slotOfCorner[p2]; break; }
+    }
+    if(slot < 0) slot = vertexSeen ? next++ : mv;
+    slotOfCorner[c] = slot;
+  }
+  const outPos = new Float32Array(next * 3);
+  const outNrm = new Float32Array(next * 3);
+  const outUv = g.attributes.uv ? new Float32Array(next * 2) : null;
+  for(let i = 0; i < vCount; i++){
+    outPos[i * 3] = p.getX(i); outPos[i * 3 + 1] = p.getY(i); outPos[i * 3 + 2] = p.getZ(i);
+    outNrm[i * 3] = nrm.getX(i); outNrm[i * 3 + 1] = nrm.getY(i); outNrm[i * 3 + 2] = nrm.getZ(i);
+    if(outUv){ outUv[i * 2] = g.attributes.uv.getX(i); outUv[i * 2 + 1] = g.attributes.uv.getY(i); }
+  }
+  const outIdx = new Uint32Array(cornerCount);
+  for(let c = 0; c < cornerCount; c++){
+    const mv = idx[c];
+    const slot = slotOfCorner[c];
+    if(slot >= vCount){                       /* a copy of the vertex it split from */
+      outPos[slot * 3] = p.getX(mv); outPos[slot * 3 + 1] = p.getY(mv); outPos[slot * 3 + 2] = p.getZ(mv);
+      if(outUv){ outUv[slot * 2] = g.attributes.uv.getX(mv); outUv[slot * 2 + 1] = g.attributes.uv.getY(mv); }
+    }
+    const item = items[spaceOfRoot.get(find(c))];
+    /* A zero item leaves the computed normal on that corner, as upstream's
+       "copy only non-zero items" branch does. */
+    const zero = item.n[0] === 0 && item.n[1] === 0 && item.n[2] === 0;
+    outNrm[slot * 3] = zero ? nrm.getX(mv) : item.n[0];
+    outNrm[slot * 3 + 1] = zero ? nrm.getY(mv) : item.n[1];
+    outNrm[slot * 3 + 2] = zero ? nrm.getZ(mv) : item.n[2];
+    outIdx[c] = slot;
+  }
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.Float32BufferAttribute(outPos, 3));
+  out.setAttribute('normal', new THREE.Float32BufferAttribute(outNrm, 3));
+  if(outUv) out.setAttribute('uv', new THREE.Float32BufferAttribute(outUv, 2));
+  out.setIndex(new THREE.BufferAttribute(outIdx, 1));
+  const faceSmooth = g.userData?.feFaceShading;
+  if(faceSmooth && faceSmooth.length === triCount) out.userData = { ...(g.userData || {}), feFaceShading: faceSmooth };
+  return updateBounds(out);
+}
+
 export function twistGeometry(geometry,strength=1.2,axis='Y'){
   const axisIndex = { X: 1, Y: 0, Z: 2 }[axis] ?? 0;
   const viaCpp = runCppKernel(geometry, null, exp => exp.fe_mod_twist(Number(strength)||0, axisIndex));

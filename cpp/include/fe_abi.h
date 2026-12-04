@@ -751,6 +751,20 @@ FE_EXPORT int32_t  fe_mod_shrinkwrap(uint32_t mode, float offset, uint32_t metho
                                     int32_t allow_pos, int32_t allow_neg,
                                     int32_t invert_vgroup);
 
+/* Weighted Normal, ported from MOD_weighted_normal.cc (wn_face_area /
+ * wn_corner_angle / wn_face_with_angle + aggregate_item_normal).
+ * mode: 0 = FACE_AREA, 1 = CORNER_ANGLE, 2 = FACE_AREA_WITH_ANGLE.
+ * weight is the RNA integer, 1..100, 50 neutral (the kernel applies the
+ * /50, SHRT_MAX and (w-1)*25 transforms).  thresh is RNA "thresh", the value
+ * gap under which two faces count as equal weight, default 0.01.  keep_sharp
+ * aggregates per smooth fan instead of per vertex; invert_vgroup flips the
+ * vertex-group membership test (membership, not the weight - see the kernel).
+ * has no has_vgroup flag: fe_mod_set_vgroup() already establishes it.
+ * Returns 0 on success; -1 no session, -2 arena/capacity, -3 bad argument,
+ * -4 geometry too large to split into fans. */
+FE_EXPORT int32_t  fe_mod_weighted_normal(uint32_t mode, uint32_t weight, float thresh,
+                                          int32_t keep_sharp, int32_t invert_vgroup);
+
 /* ---- World-space mesh baking + packaging CRC (cpp/src/fe_export.cpp) ----
  * The exporters bake every mesh (and every instanced copy) into world space
  * before either file writer sees it. That per-vertex loop lives here now; the

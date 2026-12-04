@@ -11565,7 +11565,7 @@ const modifiersData = {
     {name:"Wave", fields:[["Speed","range",-5,5,1.5,.1],["Height","range",0,5,.6,.1],["Width","range",0.01,10,1,.01],["Narrowness","range",0,5,1,.05,{advanced:true}],["Time","range",0,100,0,.1,{advanced:true}],["Time Offset","range",0,100,0,.1,{advanced:true}],["Lifetime","range",0,100,0,.1,{advanced:true}],["Damping","range",0,60,10,.5,{advanced:true}],["Start X","range",-10,10,0,.1,{advanced:true}],["Start Y","range",-10,10,0,.1,{advanced:true}],["Falloff","range",0,20,0,.1,{advanced:true}],["Cyclic","check",false,{advanced:true}],["Use Normal","check",false,{advanced:true}],["Axis","select",["X","Y","Radial"],{advanced:true}],["Object Center","select",[],{advanced:true}],["Vertex Group","vgroup","None",{advanced:true}],["Invert Group","check",false,{advanced:true}]]}
   ],
   Normals: [
-    {name:"Weighted Normal", fields:[["Weight","range",0,100,50,1],["Keep Sharp","check",true]]}
+    {name:"Weighted Normal", fields:[["Weighting Mode","select",["Face Area","Corner Angle","Face Area & Angle"]],["Weight","range",1,100,50,1],["Threshold","range",0,10,0.01,0.01,{advanced:true}],["Keep Sharp","check",true],["Vertex Group","vgroup","None",{advanced:true}],["Invert Group","check",false,{advanced:true}]]}
   ],
   Physics: [
     {name:"Collision", fields:[
@@ -12450,7 +12450,7 @@ function updateModifiersOnScene(targetOverride) {
       }
       currentGeo = applyModifierGeometryStage(currentGeo, () => applySurfaceDeformModifier(currentGeo, targetObj, mod));
     } else if (mod.name === "Weighted Normal") {
-      currentGeo = applyModifierGeometryStage(currentGeo, () => modifierGeometryApi().weightedNormalGeometry(currentGeo, { weight:parseFloat(p.Weight ?? 50), keepSharp:p['Keep Sharp'] !== false }));
+      currentGeo = applyModifierGeometryStage(currentGeo, () => modifierGeometryApi().weightedNormalGeometry(currentGeo, { weight:parseFloat(p.Weight ?? 50), mode:p['Weighting Mode'] || 'Face Area', thresh:parseFloat(p.Threshold ?? 0.01), keepSharp:p['Keep Sharp'] !== false, vertexWeights:modifierGroupWeights(p['Vertex Group'], currentGeo, targetObj), invertVertexGroup:p['Invert Group'] === true }));
     } else if (mod.name === "Cloth") {
       activeSimTypes.add("Cloth");
       simulationDefs.push({ type: "Cloth", params: { ...p } });
@@ -12953,7 +12953,7 @@ function evaluateModifierPrefix(targetObj, modifiers) {
       else if(mod.name==='Armature')stage(g=>applyArmatureSkinModifier(g,targetObj,mod));
       else if(mod.name==='Surface Deform')stage(g=>applySurfaceDeformModifier(g,targetObj,mod));
       else if(mod.name==='Shrinkwrap'){const t=getAllSceneMeshes().find(o=>o.uuid===p['Target Object']&&o!==targetObj);stage(g=>applyShrinkwrapModifier(g,t,targetObj,Number(p.Offset??0),p['Snap Mode']||'On Surface',shrinkwrapOptions(p,g,targetObj)))}
-      else if(mod.name==='Weighted Normal')stage(g=>modifierGeometryApi().weightedNormalGeometry(g,{weight:Number(p.Weight??50),keepSharp:p['Keep Sharp']!==false}));
+      else if(mod.name==='Weighted Normal')stage(g=>modifierGeometryApi().weightedNormalGeometry(g,{weight:Number(p.Weight??50),mode:String(p['Weighting Mode']||'Face Area'),thresh:Number(p.Threshold??0.01),keepSharp:p['Keep Sharp']!==false,vertexWeights:modifierGroupWeights(p['Vertex Group'],g,targetObj),invertVertexGroup:p['Invert Group']===true}));
       else throw new Error(`${mod.name} cannot be applied as a static mesh modifier in this runtime.`);
     }
     return geometry;

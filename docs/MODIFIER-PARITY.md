@@ -318,11 +318,36 @@ does, replaces `startx` / `starty`.
 ## Normals
 
 ### Weighted Normal — `MOD_weighted_normal.cc`
-✅ `weight`, `keep_sharp`.
+✅ `weight`, `mode` (`Face Area` / `Corner Angle` / `Face Area & Angle`),
+`thresh`, `keep_sharp`.
 
-❌ `mode`, `thresh`.
+✅ `vertex_group`, `invert_vertex_group`. This modifier asks a different
+question from the rest of the family: upstream only tests *membership*
+(`BKE_defvert_find_index(...) != nullptr`), so a vertex weighted 0.2 and one
+weighted 1.0 are treated the same, and a vertex outside the group is skipped
+entirely rather than scaled. `fe_mod_weighted_normal` reads it that way.
 
-⛔ `vertex_group` (V), `use_face_influence` (M).
+The kernel is a port of the whole algorithm, not an approximation of its
+output: `wn_face_area` / `wn_corner_angle` / `wn_face_with_angle` build a
+`ModePair` per face or per corner, `qsort` orders them descending, and
+`aggregate_item_normal`'s `loops_num` counter decides how far each later
+distinct value is divided by `weight^loops`. `keep_sharp` aggregates per
+smooth fan (union-find over the corners of smooth, shared edges) and splits the
+mesh so each fan has its own corner normals; without it the normal is per
+vertex. The 1e-6 zero test and the float32 overflow that feeds it are upstream's
+too: at `weight = 1` with several faces of different size the sum overflows to
+`inf`, `normalize_v3` returns 0, and the corner keeps its computed normal.
+
+⛔ `use_face_influence` (M): it reads the `__mod_weightednormals_faceweight`
+face-strength attribute, which needs the Paint face-strength UI before it can
+mean anything.
+
+🟡 `keep_sharp` breaks fans at flat faces and boundaries, but not at
+`sharp_edge`: the modifier session carries per-face smooth flags only. On a mesh
+with no sharp edges and no flat faces this is exactly Blender's result (which is
+also why the two `keep_sharp` settings agree there); the gap appears only where
+an edge was explicitly marked sharp. Same missing carriage as **E** — see Edge
+Split.
 
 ## Modifier types not in the app
 

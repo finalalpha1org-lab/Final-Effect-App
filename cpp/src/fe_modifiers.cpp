@@ -5734,6 +5734,425 @@ FE_EXPORT int32_t fe_mod_bevel(float width, int32_t segments, int32_t clamp_over
   return commit(nextV, outT);
 }
 
+
+/* =========================================================================
+ * Weighted Normal — MOD_weighted_normal.cc
+ *
+ * Upstream: blender/blender, source/blender/modifiers/intern/
+ *           MOD_weighted_normal.cc (GPL-2.0-or-later).
+ * Copyright 2015-2024 Blender Authors.  Licence text and attribution: NOTICE,
+ * section "Blender modifier sources".
+ *
+ * What this modifier does is not "area-weight the face normals".  Blender
+ * averages them in a particular *order*, and the order is what makes the
+ * result follow the shape instead of the tessellation:
+ *
+ *   wn_face_area / wn_corner_angle / wn_face_with_angle build one ModePair per
+ *   face (or per corner) and qsort them descending by value.  Per item - a
+ *   vertex, or one smooth fan - aggregate_item_normal() then walks that list
+ *   keeping `loops_num`, which is incremented only when the value differs from
+ *   the last by more than `thresh`.  Each face normal is added with
+ *   `curr_val / weight^loops_num`, so the largest contributor lands first with
+ *   loops_num 0 and every *distinct* value after it is divided further.
+ *
+ * The sort and the counter are therefore the algorithm.  A plain area-weighted
+ * sum - what this app did before - returns a different normal on any mesh whose
+ * faces are not all the same size, which is every mesh.
+ *
+ * Kept out on purpose, because inventing them would be worse than saying so:
+ *   - `sharp_edge`.  The modifier session carries per-face smooth flags
+ *     (inSmooth) but no per-edge sharp flag, so a fan breaks only at flat
+ *     faces.  With no sharp edges and no flat faces, keep_sharp and
+ *     !keep_sharp agree - which is also true in Blender.  This is the same
+ *     missing carriage Edge Split's "Sharp Edges" toggle waits on; see the
+ *     ⛔ rows in docs/MODIFIER-PARITY.md.
+ *   - `use_face_influence`, which reads the `__mod_weightednormals_faceweight`
+ *     attribute the Paint face-strength UI would have to write.  Off by default.
+ *   - clnors / lnor spaces as *stored data*.  The result is emitted as
+ *     per-corner normals: the same information, in the form the viewport and
+ *     the exporter read.
+ * ========================================================================= */
+
+namespace {
+
+/* ModePair, MOD_weighted_normal.cc.  Same two fields, because the loop below
+   reads `index` the way upstream does. */
+struct WnPair {
+  float val;
+  uint32_t index;
+};
+
+inline void wnSiftDown(WnPair* a, uint32_t root, uint32_t n) {
+  for (;;) {
+    uint32_t child = root * 2u + 1u;
+    if (child >= n) return;
+    if (child + 1u < n && a[child + 1u].val > a[child].val) ++child;
+    if (a[root].val >= a[child].val) return;
+    const WnPair t = a[root]; a[root] = a[child]; a[child] = t;
+    root = child;
+  }
+}
+
+/* qsort(..., modepair_cmp_by_val_inverse) - largest first.  Heapsort rather
+   than an insertion sort: a corner list is 3 * tris and the editor allows far
+   more than an O(n^2) pass can afford. */
+void wnSortDescending(WnPair* a, uint32_t n) {
+  if (n < 2u) return;
+  for (uint32_t i = n / 2u; i-- > 0u;) wnSiftDown(a, i, n);
+  for (uint32_t end = n - 1u; end > 0u; --end) {
+    const WnPair t = a[0]; a[0] = a[end]; a[end] = t;
+    wnSiftDown(a, 0, end);
+  }
+  for (uint32_t i = 0, j = n - 1u; i < j; ++i, --j) {
+    const WnPair t = a[i]; a[i] = a[j]; a[j] = t;
+  }
+}
+
+/* WeightedNormalDataAggregateItem. */
+struct WnItem {
+  float normal[3];
+  uint32_t loops_num;
+  float curr_val;
+};
+
+/* NUM_CACHED_INVERSE_POWERS_OF_WEIGHT. */
+constexpr uint32_t WN_CACHED_POWERS = 128u;
+
+/* Union-find over corners, for the smooth fans keep_sharp needs. */
+inline uint32_t wnRoot(uint32_t* parent, uint32_t i) {
+  while (parent[i] != i) { parent[i] = parent[parent[i]]; i = parent[i]; }
+  return i;
+}
+
+inline void wnUnion(uint32_t* parent, uint32_t a, uint32_t b) {
+  const uint32_t ra = wnRoot(parent, a), rb = wnRoot(parent, b);
+  if (ra != rb) parent[rb] = ra;
+}
+
+}  /* namespace */
+
+/* The ABI, straight out of rna_def_modifier_weightednormal:
+ *   mode   0 = FACE_AREA, 1 = CORNER_ANGLE, 2 = FACE_AREA_WITH_ANGLE
+ *   weight 1..100, 50 neutral
+ *   thresh 0..10, default 0.01
+ *   keep_sharp, invert_vgroup: the two flags this build implements.
+ * A vertex group, if any, was uploaded with fe_mod_set_vgroup(); membership is
+ * `weight > 0`, the same question BKE_defvert_find_index() answers upstream. */
+FE_EXPORT int32_t fe_mod_weighted_normal(uint32_t mode, uint32_t weight_ui, float thresh,
+                                         int32_t keep_sharp, int32_t invert_vgroup) {
+  if (!g_s.ready) return -1;
+  const uint32_t v = g_s.vc, t = g_s.tc;
+  if (!v || !t) return -3;
+  if (mode > 2u) return -3;
+  if (v > g_s.vcap || t > g_s.tcap) return -2;
+
+  /* ---- weight, modify_mesh() ---- */
+  const uint32_t ui = weight_ui < 1u ? 1u : (weight_ui > 100u ? 100u : weight_ui);
+  float weight = static_cast<float>(ui) / 50.0f;
+  if (ui == 100u) weight = 32767.0f;                    /* SHRT_MAX */
+  else if (ui == 1u) weight = 1.0f / 32767.0f;
+  else if ((weight - 1.0f) * 25.0f > 1.0f) weight = (weight - 1.0f) * 25.0f;
+  if (!(weight > 0.0f)) weight = 1.0f;
+  if (!(thresh >= 0.0f)) thresh = 0.0f;
+
+  /* ---- face_normals_true() / face_area_calc() ---- */
+  float* faceNormal = modArray<float>(t * 3u);
+  float* faceArea = modArray<float>(t);
+  if (!faceNormal || !faceArea) return -2;
+  for (uint32_t f = 0; f < t; ++f) {
+    const Vec3 pa = readPos(g_s.inPos, g_s.inIdx[f * 3]);
+    const Vec3 pb = readPos(g_s.inPos, g_s.inIdx[f * 3 + 1]);
+    const Vec3 pc = readPos(g_s.inPos, g_s.inIdx[f * 3 + 2]);
+    const Vec3 cr = cross(pb - pa, pc - pa);
+    const float len = length(cr);
+    faceArea[f] = len * 0.5f;
+    if (len > 1e-20f) {
+      const Vec3 n = cr * (1.0f / len);
+      faceNormal[f * 3] = n.x; faceNormal[f * 3 + 1] = n.y; faceNormal[f * 3 + 2] = n.z;
+    } else {
+      faceNormal[f * 3] = 0.0f; faceNormal[f * 3 + 1] = 1.0f; faceNormal[f * 3 + 2] = 0.0f;
+    }
+  }
+
+  /* ---- ModePair list, then the descending sort ---- */
+  const uint32_t cornerCount = t * 3u;
+  WnPair* pairs = modArray<WnPair>(mode == 0u ? t : cornerCount);
+  if (!pairs) return -2;
+  uint32_t pairCount = 0;
+  if (mode == 0u) {
+    /* wn_face_area(): one entry per face. */
+    for (uint32_t f = 0; f < t; ++f) { pairs[f].val = faceArea[f]; pairs[f].index = f; }
+    pairCount = t;
+  } else {
+    /* wn_corner_angle() / wn_face_with_angle(): one entry per corner, index is
+       the corner, value is M_PI - the corner's interior angle - times the face
+       area in mode 2.  A corner with a small interior angle is a strong
+       contributor to its vertex, which is the whole intent of the mode. */
+    pairCount = cornerCount;
+    for (uint32_t f = 0; f < t; ++f) {
+      const Vec3 p[3] = { readPos(g_s.inPos, g_s.inIdx[f * 3]),
+                          readPos(g_s.inPos, g_s.inIdx[f * 3 + 1]),
+                          readPos(g_s.inPos, g_s.inIdx[f * 3 + 2]) };
+      for (uint32_t k = 0; k < 3u; ++k) {
+        const Vec3 e1 = p[(k + 1u) % 3u] - p[k];
+        const Vec3 e2 = p[(k + 2u) % 3u] - p[k];
+        const float l1 = length(e1), l2 = length(e2);
+        float val = 0.0f;
+        if (l1 > 0.0f && l2 > 0.0f) {
+          val = 3.14159265358979f - cornerAngle(dot(e1 * (1.0f / l1), e2 * (1.0f / l2)));
+        }
+        const uint32_t corner = f * 3u + k;
+        pairs[corner].val = (mode == 1u) ? val : val * faceArea[f];
+        pairs[corner].index = corner;
+      }
+    }
+  }
+  wnSortDescending(pairs, pairCount);
+
+  /* ---- items: one per vertex, or one per smooth fan ---- */
+  uint32_t* parent = nullptr;            /* union-find over corners (keep_sharp) */
+  uint32_t* rootSpace = nullptr;         /* root corner -> aggregate item index */
+  uint32_t itemCount = v;
+  if (keep_sharp) {
+    /* A smooth fan is a maximal run of corners of one vertex reachable through
+       smooth edges shared by two smooth faces.  The session has no sharp_edge
+       attribute, so a fan breaks at flat faces and at boundaries - and a flat
+       face's corner is then its own fan, which is why a flat face keeps the
+       normal it was authored with. */
+    parent = modArray<uint32_t>(cornerCount);
+    if (!parent) return -2;
+    for (uint32_t i = 0; i < cornerCount; ++i) parent[i] = i;
+    SplitEdges edges;
+    if (!splitEdgesInit(edges, t)) return -2;
+    for (uint32_t f = 0; f < t; ++f) {
+      for (uint32_t k = 0; k < 3u; ++k) {
+        splitEdgeSlot(edges, g_s.inIdx[f * 3 + k], g_s.inIdx[f * 3 + (k + 1u) % 3u],
+                      true, f, nullptr);
+      }
+    }
+    for (uint32_t slot = 0; slot <= edges.mask; ++slot) {
+      /* Only a two-face edge can join two corners of one fan; a boundary, a
+         non-manifold seam or a pair of flat faces does not. */
+      if (edges.nf[slot] != 2u) continue;
+      const uint32_t f0 = edges.f0[slot], f1 = edges.f1[slot];
+      if (!g_s.inSmooth[f0] || !g_s.inSmooth[f1]) continue;
+      const uint32_t ends[2] = { edges.a[slot], edges.b[slot] };
+      for (uint32_t e = 0; e < 2u; ++e) {
+        uint32_t c0 = 0xFFFFFFFFu, c1 = 0xFFFFFFFFu;
+        for (uint32_t k = 0; k < 3u; ++k) {
+          if (g_s.inIdx[f0 * 3u + k] == ends[e]) c0 = f0 * 3u + k;
+          if (g_s.inIdx[f1 * 3u + k] == ends[e]) c1 = f1 * 3u + k;
+        }
+        if (c0 != 0xFFFFFFFFu && c1 != 0xFFFFFFFFu) wnUnion(parent, c0, c1);
+      }
+    }
+    /* Number the fans.  The union-find has to survive this: the emit pass below
+       still calls wnRoot() on the same table, so the numbering goes into a
+       second array rather than overwriting parent[].  Cost is 4 bytes per
+       corner and it keeps the two pieces of state honest. */
+    rootSpace = modArray<uint32_t>(cornerCount);
+    if (!rootSpace) return -2;
+    for (uint32_t c = 0; c < cornerCount; ++c) rootSpace[c] = 0xFFFFFFFFu;
+    uint32_t spaces = 0;
+    for (uint32_t c = 0; c < cornerCount; ++c) {
+      const uint32_t r = wnRoot(parent, c);
+      if (rootSpace[r] == 0xFFFFFFFFu) rootSpace[r] = spaces++;
+    }
+    itemCount = spaces;
+    if (!itemCount) return -4;
+  }
+
+  WnItem* items = modArray<WnItem>(itemCount);
+  if (!items) return -2;
+  for (uint32_t i = 0; i < itemCount; ++i) {
+    items[i].normal[0] = items[i].normal[1] = items[i].normal[2] = 0.0f;
+    items[i].loops_num = 0u;
+    items[i].curr_val = 0.0f;
+  }
+
+  /* -1 = "not filled yet"; 0 is a legal 1/weight^0 fallback only once set. */
+  float cached[WN_CACHED_POWERS];
+  for (uint32_t i = 0; i < WN_CACHED_POWERS; ++i) cached[i] = -1.0f;
+
+  /* ---- aggregate_item_normal(), in the sorted order ---- */
+  for (uint32_t i = 0; i < pairCount; ++i) {
+    const float currVal = pairs[i].val;
+    const uint32_t faceIndex = (mode == 0u) ? pairs[i].index : (pairs[i].index / 3u);
+    /* MOD_WEIGHTEDNORMAL_MODE_FACE feeds all three corners of the face; the two
+       corner modes feed the one.  Same call upstream, different loop. */
+    const uint32_t first = (mode == 0u) ? 0u : (pairs[i].index % 3u);
+    const uint32_t last = (mode == 0u) ? 3u : first + 1u;
+    for (uint32_t k = first; k < last; ++k) {
+      const uint32_t mv = g_s.inIdx[faceIndex * 3u + k];
+      /* Vertex group: membership, not the weight.  deformWeight() would return
+         0.5 for a half-weighted vertex where upstream only asks whether the
+         vertex is in the group at all - the same trap Weld documents. */
+      if (g_s.vgOn) {
+        const bool inGroup = g_s.vg[mv] > 0.0f;
+        if (inGroup == (invert_vgroup != 0)) continue;
+      }
+      uint32_t itemIndex = mv;
+      if (keep_sharp) {
+        const uint32_t root = wnRoot(parent, faceIndex * 3u + k);
+        itemIndex = rootSpace[root];
+        if (itemIndex == 0xFFFFFFFFu) return -4;
+      }
+      if (itemIndex >= itemCount) return -4;
+      WnItem& item = items[itemIndex];
+      if (item.curr_val == 0.0f) item.curr_val = currVal;
+      if (!(absf(item.curr_val - currVal) <= thresh)) {
+        ++item.loops_num;
+        item.curr_val = currVal;
+      }
+      const uint32_t loops = item.loops_num;
+      float inv;
+      if (loops < WN_CACHED_POWERS) {
+        if (cached[loops] < 0.0f) cached[loops] = 1.0f / powf(weight, static_cast<float>(loops));
+        inv = cached[loops];
+      } else {
+        inv = 1.0f / powf(weight, static_cast<float>(loops));
+      }
+      const float scale = currVal * inv;
+      item.normal[0] += faceNormal[faceIndex * 3] * scale;
+      item.normal[1] += faceNormal[faceIndex * 3 + 1] * scale;
+      item.normal[2] += faceNormal[faceIndex * 3 + 2] * scale;
+    }
+  }
+
+  /* "Validate computed weighted normals": normalize_v3() below
+     CLNORS_VALID_VEC_LEN (1e-6f) zeroes the item. */
+  for (uint32_t i = 0; i < itemCount; ++i) {
+    Vec3 n(items[i].normal[0], items[i].normal[1], items[i].normal[2]);
+    const float len = length(n);
+    if (len < 1e-6f) {
+      items[i].normal[0] = items[i].normal[1] = items[i].normal[2] = 0.0f;
+    } else {
+      n = n * (1.0f / len);
+      items[i].normal[0] = n.x; items[i].normal[1] = n.y; items[i].normal[2] = n.z;
+    }
+  }
+
+  /* ---- emit ----
+     !keep_sharp is normals_corner_custom_set_from_verts(): one normal per
+     vertex, written to every corner.  keep_sharp is normals_corner_custom_set()
+     with one normal per smooth fan, which needs corners on the same vertex that
+     sit in different fans to stop sharing a vertex - so the fans are split here
+     and the split is real (positions are duplicated), exactly the trick
+     applyFaceShading() uses for flat faces. */
+  computeNormals(g_s.inPos, g_s.inIdx, v, t, g_s.nrm);
+  uint32_t outV = v;
+  if (!keep_sharp) {
+    for (uint32_t i = 0; i < v; ++i) {
+      if (items[i].normal[0] == 0.0f && items[i].normal[1] == 0.0f &&
+          items[i].normal[2] == 0.0f) continue;    /* zero item: keep computed */
+      g_s.nrm[i * 3] = items[i].normal[0];
+      g_s.nrm[i * 3 + 1] = items[i].normal[1];
+      g_s.nrm[i * 3 + 2] = items[i].normal[2];
+    }
+    /* A flat face is faced out, and a corner shared with one has to stop
+       sharing the vertex - but the weighted normal that was just written is the
+       value that has to be duplicated, not the average computeNormals() found.
+       applyFaceShading() reads g_s.nrm as "the normals this mesh should show",
+       so give it the weighted ones; it already is what it holds. */
+    if (g_s.flagMode) outV = applyFaceShading(v, t);
+  } else {
+    /* How many extra vertices the split needs: one per (vertex, fan) pair
+       beyond the first on that vertex.  Counted first so a mesh that will not
+       fit is refused before anything is written. */
+    uint32_t extra = 0;
+    for (uint32_t c = 0; c < cornerCount; ++c) {
+      const uint32_t r = wnRoot(parent, c);
+      bool firstOnVertexAndFan = true;
+      for (uint32_t p2 = c; p2-- > 0u;) {
+        if (g_s.inIdx[p2] != g_s.inIdx[c]) continue;
+        if (wnRoot(parent, p2) == r) { firstOnVertexAndFan = false; break; }
+      }
+      if (!firstOnVertexAndFan) continue;
+      for (uint32_t p2 = 0; p2 < c; ++p2) {
+        if (g_s.inIdx[p2] == g_s.inIdx[c]) { ++extra; break; }
+      }
+    }
+    if (v + extra > g_s.vcap || v + extra > MOD_MAX_VERTS) {
+      /* No room to materialise the fans: one normal per vertex is wrong only
+         where two fans meet, and it is better than writing past the buffers. */
+      for (uint32_t c = 0; c < cornerCount; ++c) {
+        const uint32_t mv = g_s.inIdx[c];
+        const uint32_t space = rootSpace[wnRoot(parent, c)];
+        const WnItem& item = items[space];
+        if (item.normal[0] == 0.0f && item.normal[1] == 0.0f && item.normal[2] == 0.0f) continue;
+        g_s.nrm[mv * 3] = item.normal[0];
+        g_s.nrm[mv * 3 + 1] = item.normal[1];
+        g_s.nrm[mv * 3 + 2] = item.normal[2];
+      }
+      outV = v;
+    } else {
+      uint32_t* slotOfCorner = modArray<uint32_t>(cornerCount);
+      if (!slotOfCorner) return -2;
+      for (uint32_t c = 0; c < cornerCount; ++c) slotOfCorner[c] = 0xFFFFFFFFu;
+      uint32_t next = v;
+      for (uint32_t c = 0; c < cornerCount; ++c) {
+        const uint32_t mv = g_s.inIdx[c];
+        const uint32_t r = wnRoot(parent, c);
+        /* Reuse the slot an earlier corner of the same vertex in the same fan
+           already took; otherwise the vertex itself for the first fan, a copy
+           for the rest. */
+        uint32_t slot = 0xFFFFFFFFu;
+        bool vertexSeen = false;
+        for (uint32_t p2 = 0; p2 < c; ++p2) {
+          if (g_s.inIdx[p2] != mv) continue;
+          vertexSeen = true;
+          if (wnRoot(parent, p2) == r && slotOfCorner[p2] != 0xFFFFFFFFu) { slot = slotOfCorner[p2]; break; }
+        }
+        if (slot == 0xFFFFFFFFu) {
+          if (!vertexSeen) {
+            slot = mv;
+          } else {
+            slot = next++;
+            g_s.inPos[slot * 3] = g_s.inPos[mv * 3];
+            g_s.inPos[slot * 3 + 1] = g_s.inPos[mv * 3 + 1];
+            g_s.inPos[slot * 3 + 2] = g_s.inPos[mv * 3 + 2];
+            if (g_s.hasUv) {
+              g_s.inUv[slot * 2] = g_s.inUv[mv * 2];
+              g_s.inUv[slot * 2 + 1] = g_s.inUv[mv * 2 + 1];
+            }
+          }
+        }
+        slotOfCorner[c] = slot;
+      }
+      /* Recompute the corner normals of the *unsplit* mesh: they are the
+         fallback for a zeroed item, and they are what the fan copies below read
+         before the weighted value is written over them. Doing it here rather
+         than before the split matters: computeNormals() addresses vertices by
+         index, and the split is about to add some. */
+      computeNormals(g_s.inPos, g_s.inIdx, v, t, g_s.nrm);
+      for (uint32_t c = 0; c < cornerCount; ++c) {
+        const uint32_t mv = g_s.inIdx[c];
+        const uint32_t space = rootSpace[wnRoot(parent, c)];
+        const WnItem& item = items[space];
+        const uint32_t slot = slotOfCorner[c];
+        if (item.normal[0] == 0.0f && item.normal[1] == 0.0f && item.normal[2] == 0.0f) {
+          /* Zero item: the corner keeps the normal the mesh computes, which is
+             what upstream's "copy only non-zero items" branch leaves behind. */
+          g_s.nrm[slot * 3] = g_s.nrm[mv * 3];
+          g_s.nrm[slot * 3 + 1] = g_s.nrm[mv * 3 + 1];
+          g_s.nrm[slot * 3 + 2] = g_s.nrm[mv * 3 + 2];
+        } else {
+          g_s.nrm[slot * 3] = item.normal[0];
+          g_s.nrm[slot * 3 + 1] = item.normal[1];
+          g_s.nrm[slot * 3 + 2] = item.normal[2];
+        }
+        g_s.inIdx[c] = slot;
+      }
+      outV = next;
+    }
+  }
+
+  g_s.vc = outV;
+  g_s.counts[0] = outV;
+  g_s.counts[1] = t;
+  return 0;
+}
+
 FE_EXPORT int32_t fe_mod_build(float progress, int32_t reverse, int32_t randomize, int32_t seed) {
   if (!g_s.ready) return -1;
   const uint32_t v = g_s.vc, t = g_s.tc;

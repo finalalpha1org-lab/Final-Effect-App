@@ -38,6 +38,17 @@ ways:
 | Native tests on Linux | the same CMake project | `ctest --test-dir build-native` |
 | Emscripten (optional) | `emcmake cmake` | not shipped; the CMake project has the flags |
 
+One consequence of the wasm32 target is worth stating because it bounds what a
+native test can prove: the modifier session hands out its buffer addresses as
+`uint32_t` (`fe_mod_in_pos_ptr` and the rest), which is exact on wasm32 and
+truncates a 64-bit host pointer. The native suite therefore covers the math, the
+renderer, the edit mesh, the animation engine and the polyfill directly, and the
+modifier kernels are covered by the Node suite that instantiates the shipped
+`.wasm` (`tests/weighted-normal.test.mjs` and the other per-modifier files)
+against references transcribed from Blender's sources. Widening the pointer
+returns to `uintptr_t` would let `ctest` drive the session too; it is an ABI
+change, so it is not being smuggled in under a modifier port.
+
 `cpp/sources.cmake` is generated from the wasm build's own source list and the
 wasm build refuses to run if the two have drifted, so "it compiles here but not
 there" cannot be a difference in which files are in the build.

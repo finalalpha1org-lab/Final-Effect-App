@@ -122,7 +122,7 @@ const REQUIRED_EXPORTS = [
   'fe_mod_target_idx_ptr','fe_mod_sd_bind','fe_mod_sd_upload','fe_mod_sd_apply',
   'fe_mod_sd_ordinal_ptr','fe_mod_sd_bary_ptr','fe_mod_sd_scalars_ptr','fe_mod_sd_tris_ptr',
   'fe_mod_sd_tri_count','fe_mod_lattice_cage','fe_mod_lattice_alloc','fe_mod_lattice_rest_ptr',
-  'fe_mod_lattice_deform_ptr','fe_mod_lattice_apply','fe_mod_armature','fe_mod_shrinkwrap',
+  'fe_mod_lattice_deform_ptr','fe_mod_lattice_apply','fe_mod_armature','fe_mod_shrinkwrap','fe_mod_weighted_normal',
   /* Export baking, volume atlas and the packaging CRC. */
   'fe_export_begin','fe_export_set_counts','fe_export_src_pos_ptr','fe_export_src_nrm_ptr',
   'fe_export_src_uv_ptr','fe_export_src_idx_ptr','fe_export_out_pos_ptr','fe_export_out_nrm_ptr',

@@ -279,6 +279,14 @@ int main() {
   }
   assert(fe_polyfill_build(fe_polyfill_max_vertices() + 1u, 1u, 3u, 0u, 0u) == -3);
 
+  /* The modifier session is not exercised here on purpose. fe_mod_in_pos_ptr()
+     and friends return the session address as a uint32_t, which is the correct
+     and complete answer on wasm32 - the only place the session runs - but
+     truncates on a 64-bit host, so a native test could not dereference them.
+     fe_mod_weighted_normal is therefore covered where it is actually used:
+     tests/weighted-normal.test.mjs runs the shipped wasm artifact and compares
+     it against a reference transcribed from MOD_weighted_normal.cc. */
+
   printf("All Final Effect C++20 Core Engine tests passed!\n");
   return 0;
 }
