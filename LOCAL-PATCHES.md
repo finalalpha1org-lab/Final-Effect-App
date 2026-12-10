@@ -1409,3 +1409,48 @@ naming a tool that does not exist.
 sheet's children cannot be squeezed, the handle has a floor and a ceiling that
 differ by a real distance, the settings rows follow the tool, and the two tool
 lists match.
+
+### Local fix: the pivot row could not be hidden, and the tools ran off the edge
+
+**An id selector beat the hidden attribute.** The pivot / edge-angle row was
+given `#edit-pivot-row { display: grid }`. That is more specific than
+`.edit-sheet-row[hidden] { display: none }`, so the row was on screen for every
+tool no matter what the bridge set `row.hidden` to - which is why the report
+after the last fix still showed Pivot and "Edges ≥" with Select chosen. The row
+now has its own `#edit-pivot-row[hidden] { display: none }`, and a test walks
+every row the bridge hides and fails if an id-based `display` rule has no
+`[hidden]` rule to match it.
+
+**Three quarters of the tools were off screen.** The tool row was a `nowrap`
+strip with `overflow-x: auto`. On a phone that showed four of the twelve Select
+tools and hid the rest behind a sideways scroll nobody discovers - so the groups
+added last time were invisible, which is why there still appeared to be "no
+order". It is `grid-template-columns: repeat(auto-fill, minmax(96px, 1fr))` now:
+the whole category is on screen, group separators span the row as a hairline,
+and labels clip instead of pushing a button out of its column.
+
+### Local fix: the viewport was drawing at a fraction of the screen
+
+Two separate ceilings, both of them below what a phone can show.
+
+The governor's Auto tier started at `Math.min(native, 2)` while a phone reports
+`devicePixelRatio` 3 - two thirds of the detail before the first frame was even
+timed. Auto starts at the device ratio now (still capped at 3).
+
+Worse was the bottom. The emergency descent went to `Math.max(0.75, ...)`, and
+`0.75` drawing-buffer pixels per CSS pixel on a three-pixel display is a quarter
+of the screen's detail: a stretched screenshot, not a sampled picture. Nothing
+aims below `1` any more - ceiling, floor and the descent all clamp at one pixel
+per CSS pixel. A device that is genuinely too slow keeps its TAA and shadow
+reductions, which are the cheap levers; blurring the whole viewport is not.
+
+Measured tiers after the change, for a phone reporting 3:
+
+| tier | before | after |
+| --- | --- | --- |
+| Auto | 2x, descending to 0.75x | **3x**, floor 2x |
+| Medium | 1.5x, floor 1.25x | unchanged |
+| Low | 1x | unchanged |
+
+695 tests pass. Three are new: the phone floor, the pivot row's hidden rule, and
+the tool grid.

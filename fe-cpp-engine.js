@@ -1829,9 +1829,15 @@
            recommendation of 0.85 - put a third of the detail on screen, which
            reads as "the viewport resolution is low". Below 1x is reserved for a
            device that is genuinely dropping frames. */
+        /* Auto is the default and it must look right on a phone, whose
+           devicePixelRatio is 3. Capping the starting scale at 2 meant the
+           first frame was drawn at two thirds of the screen's detail and then
+           read as blurry - and the tier's job is to keep the viewport smooth,
+           not to make it soft. Auto starts at the device ratio (up to 3) and
+           gives ground only when the frames are actually slow. */
         const ceilings = window.__feHighRefresh
           ? [1.5, 1, 1.25, 1.5]
-          : [Math.min(native, 2), 1, 1.5, Math.min(native, 3)];
+          : [Math.min(native, 3), 1, 1.5, Math.min(native, 3)];
         /* Where a tier stops giving ground. A phone that reports three device
            pixels per CSS pixel is drawing a third of the detail a 1x scale
            carries per device pixel (index 1 in the space of scales, i.e. one
@@ -1843,9 +1849,12 @@
            1x: that is the tier that trades sharpness for speed. */
         const floors = window.__feHighRefresh
           ? [1, 1, 1, 1]
-          : [Math.min(native, 1.5), 1, 1.25, Math.min(native, 2)];
-        const ceiling = Math.max(0.75, ceilings[tier] ?? Math.min(native, 2));
-        const floor = Math.min(ceiling, Math.max(0.75, floors[tier] ?? 1));
+          : [Math.min(native, 2), 1, 1.25, Math.min(native, 2)];
+        /* Never aim below one drawing-buffer pixel per CSS pixel: under that the
+           picture is a stretched screenshot rather than a sampled one, which is
+           the "low resolution" report itself. The 0.75 here was the old bottom. */
+        const ceiling = Math.max(1, ceilings[tier] ?? Math.min(native, 2));
+        const floor = Math.min(ceiling, Math.max(1, floors[tier] ?? 1));
         const curPr = eng.r.getPixelRatio();
         const nowMs = performance.now();
         const settledFor = nowMs - (this._dprSettledAt || 0);
@@ -1866,7 +1875,15 @@
           this._dprFalls = (this._dprFalls || 0) + 1;
           goal = this._dprFalls === 1 && avgMs > 60 ? floor : Math.max(floor, curPr - (avgMs > 60 ? 0.5 : 0.25));
         } else if (avgMs > 55 && settledFor > 4000) {
-          goal = Math.max(0.75, curPr - 0.25);      /* unusable: go past the floor */
+          /* Unusable frame times: give ground past the tier's floor, but never
+             below one drawing-buffer pixel per CSS pixel. 0.75 was the old
+             hard bottom, and on a phone that reports three device pixels per
+             CSS pixel it is a quarter of the screen's detail - which is exactly
+             what "the viewport resolution is very low" looks like. One per CSS
+             pixel is already a third on such a display; below that the picture
+             is stretched, not sampled, and a slow device is better served by
+             dropping TAA and shadow size than by blurring. */
+          goal = Math.max(1, curPr - 0.25);
         } else if (avgMs > 0 && avgMs < 24 && settledFor > 3000) {
           goal = Math.min(native, ceiling, curPr + 0.25);   /* headroom: climb */
         }

@@ -511,9 +511,15 @@ test('Edit Mode is entered from the mode dropdown and nowhere else', () => {
      neither one a copy of another application's panel. */
   const barCss = html.slice(html.indexOf('.edit-sheet-head {'), html.indexOf('.edit-bar-sep {'));
   assert.match(barCss, /\.edit-sheet-head \.tool \{ gap: 6px;/, 'the category row is a row of tools');
-  const subCss = html.slice(html.indexOf('#edit-sheet-tools {', barCss.length + html.indexOf('.edit-sheet-head {')), html.indexOf('.edit-sheet-row {'));
-  assert.match(subCss, /flex-wrap: nowrap/, 'the tool row is one row, not a grid of tiles');
-  assert.match(subCss, /overflow-x: auto/, 'and it scrolls sideways when it runs out of room');
+  /* The tool row used to be a nowrap strip that scrolled sideways, which on a
+     phone showed four of twelve tools and hid the rest behind a scroll nobody
+     discovers. It wraps into a grid so the whole category is visible, and the
+     groups are therefore visible too. */
+  const subCss = html.slice(html.indexOf('#edit-sheet-tools {', barCss.length + html.indexOf('.edit-sheet-head {')), html.indexOf('.edit-tool {'));
+  assert.match(subCss, /display: grid/, 'the tool row is a grid, not a strip that runs off the edge');
+  assert.match(subCss, /grid-template-columns: repeat\(auto-fill, minmax\(96px, 1fr\)\)/,
+    'and it fills the width it has');
+  assert.ok(!/overflow-x: auto/.test(subCss), 'nothing hides behind a sideways scroll');
   /* The panel floats; it does not wall the viewport in. */
   const sheetCss = html.slice(html.indexOf('#edit-sheet {'), html.indexOf('.edit-sheet-head {'));
   assert.match(sheetCss, /position: fixed/, 'the tool panel is a popover');
@@ -817,5 +823,36 @@ test('the tool rows are ordered in groups, and every tool still renders', () => 
   /* And the divider is a hairline, not a tool. */
   assert.match(bridge, /edit-tool-sep/, 'groups are separated visually');
   const html = readFileSync('index.html', 'utf8');
-  assert.match(html, /\.edit-tool-sep \{[^}]*width: 1px/, 'the separator is a hairline');
+  /* In a grid a 1px-wide flex item would be a cell, so the separator spans the
+     row and draws a line across it. */
+  assert.match(html, /\.edit-tool-sep \{[^}]*grid-column: 1 \/ -1/, 'the separator spans the row');
+  assert.match(html, /\.edit-tool-sep \{[^}]*height: 1px/, 'and it is a hairline');
+});
+
+/* Screenshot two: the pivot and edge-angle row was still on screen with the
+   Select tool chosen. The bridge hid it correctly - the stylesheet undid it.
+   `#edit-pivot-row { display: grid }` is an id selector and outranks
+   `.edit-sheet-row[hidden] { display: none }`, so the row could never be hidden
+   at all. Any id that sets `display` needs its own [hidden] rule. */
+test('a row whose id sets display can still be hidden', () => {
+  const html = readFileSync('index.html', 'utf8');
+
+  /* Every row the bridge can hide, and whether its id-based display rule is
+     overridden for the hidden state. A row that is never hidden - the body, the
+     tool grid - needs no such rule. */
+  const bridge = readFileSync('edit-mode.js', 'utf8');
+  /* `const row = byId('edit-x-row'); if (row) row.hidden = ...` */
+  const hiddenIds = [...bridge.matchAll(/byId\('(edit-[a-z-]+)'\)[\s\S]{0,80}?\.hidden\s*=/g)].map((m) => m[1]);
+  assert.ok(hiddenIds.includes('edit-pivot-row'), 'the pivot row is one the bridge hides');
+  for (const id of [...new Set(hiddenIds)]) {
+    const setsDisplay = new RegExp(`#${id}\\s*\\{[^}]*display\\s*:`).test(html);
+    if (!setsDisplay) continue;
+    assert.ok(
+      new RegExp(`#${id}\\[hidden\\]\\s*\\{\\s*display:\\s*none`).test(html),
+      `#${id} sets display but has no [hidden] rule, so the bridge cannot hide it`
+    );
+  }
+
+  /* And it is the row the bridge actually hides, for the tool it chooses. */
+  assert.match(bridge, /pivotRow\.hidden = state\.category !== 'transform'/);
 });
