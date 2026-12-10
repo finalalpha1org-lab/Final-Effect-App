@@ -44,7 +44,7 @@ double clamp_unit(double t) {
 /* The packer's clamp is the other one: anything not finite - NaN, either
  * infinity - is byte 0, exactly like the Number.isFinite test it replaces. */
 double clamp01(double v) {
-  if (!isfinitef(v) || v <= 0.0) return 0.0;
+  if (!isfinite_d(v) || v <= 0.0) return 0.0;
   return v >= 1.0 ? 1.0 : v;
 }
 

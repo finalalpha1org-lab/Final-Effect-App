@@ -162,6 +162,40 @@ test('CMake is configured to build on Windows, macOS and Linux with warnings as 
   assert.match(workflow, /FE_WARNINGS_AS_ERRORS=ON/);
 });
 
+test('float-only helpers are never handed a double', () => {
+  /* This is what MSVC's C4244 found, one site per CI run: a double passed to
+     isfinitef/absf/minf/maxf narrows first. For isfinitef that inverts the
+     test - a double above FLT_MAX becomes infinity and a finite value is
+     reported as non-finite - so it is a correctness bug the other three
+     compilers accept in silence. The check resolves each simple identifier
+     to its nearest preceding float/double declaration. */
+  const floatOnly = /(?:\b|::)(isfinitef|absf|minf|maxf|clampf|ceilf|floorf)\(([^;]*)\)/g;
+  const offenders = [];
+  for (const dir of ['cpp/src', 'cpp/include']) {
+    for (const name of readdirSync(dir)) {
+      if (!/\.(cpp|h|hpp)$/.test(name)) continue;
+      const lines = readFileSync(`${dir}/${name}`, 'utf8').split('\n');
+      for (let i = 0; i < lines.length; i += 1) {
+        const code = lines[i].replace(/\/\/.*$/, '');
+        let m;
+        while ((m = floatOnly.exec(code)) !== null) {
+          for (const ident of new Set(m[2].match(/\b[a-z_][a-z0-9_]*\b/g) || [])) {
+            for (let j = i; j >= Math.max(0, i - 400); j -= 1) {
+              const decl = new RegExp(`\\b(double|float)\\s+${ident}\\b`).exec(lines[j]);
+              if (!decl) continue;
+              if (decl[1] === 'double' && ident !== 'x' && ident !== 'y' && ident !== 'z') {
+                offenders.push(`${dir}/${name}:${i + 1}: ${ident} is double in ${m[1]}()`);
+              }
+              break;
+            }
+          }
+        }
+      }
+    }
+  }
+  assert.deepEqual(offenders, [], `use the double form, or cast:\n  ${offenders.join('\n  ')}`);
+});
+
 test('the artifact is built without debug info, so it is reproducible', () => {
   /* Zig's clang emits DWARF by default. `.debug_line` records the absolute path
      of the compiler's own include directory, so a build on any other machine

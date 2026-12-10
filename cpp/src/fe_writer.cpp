@@ -90,7 +90,7 @@ bool append_u64(uint64_t value) {
  * JavaScript prints that number. Rounding is done with floor(x + 0.5), which is
  * what Math.round does for the negative halves too. */
 bool append_float(double value) {
-  if (!fe::isfinitef(value)) return append_char('0');
+  if (!fe::isfinite_d(value)) return append_char('0');
   const double scaled = value * 1e6;
   /* Outside this range the fixed-point form stops being exact; such a
      coordinate is not a mesh, so it is emitted as 0 rather than as a wrong
