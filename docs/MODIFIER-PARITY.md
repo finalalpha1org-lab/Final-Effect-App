@@ -148,20 +148,21 @@ part of the shell a vertex belongs to, not how thick it is),
 ### Edge Split — `MOD_edgesplit.cc`
 ✅ `split_angle`, `use_edge_angle`.
 
-⛔ `use_edge_sharp` (E: **blocked on carriage, not on the kernel**). The reason
-recorded here before was wrong. Sharp edges exist in this pipeline:
-`cpp/src/fe_editmesh.cpp` keeps `g_sharp` / `g_seams` and exports
-`fe_edit_mark_sharp`, `fe_edit_sharp_count` and `fe_edit_seam_count`, and the
-edit session serialises both flag sets. What is missing is the last step:
-`commitToObject()` in `edit-mode.js` writes the per-face shading
-(`geometry.userData.feFaceShading`) and writes nothing for sharp or seam, so a
-modifier session - which reads the object, never the edit session - has no way
-to see them. Porting the edge-split branch against `g_sharp` is not the work;
-carrying the flags out of edit mode is, and it unblocks Weighted Normal's
-sharp-edge fan split at the same time. That is the next item.
+✅ `use_edge_sharp`. Upstream's rule is a per-edge tag -
+`!BM_elem_flag_test(e, BM_ELEM_SMOOTH)` on the edge itself, split at any valence
+of two or more. The kernel now reads that tag: `fe_mod_set_sharp_edges()` takes
+a flat list of endpoint pairs (`geometry.userData.feSharpEdges`, the same shape
+the edit session's `fe_edit_sharp_*` exports already have) and builds a hash set
+once per session.
 
-⛔ `use_smooth_shade` — same blocker: it writes `Smooth` onto the split result,
-which this pipeline keeps as a per-face flag with the same missing step.
+The previous kernel substituted a proxy - it called the edge between a flat face
+and a smooth one sharp - which is not the same rule and disagrees with Blender on
+every mesh where a flat face borders a smooth one. That proxy is gone, and there
+is a test asserting an untagged mesh does not split however its faces are shaded.
+
+⛔ `use_smooth_shade` — it sets `Smooth` on the faces the split produces, which
+this pipeline keeps as a per-face flag. The flag exists and survives the split;
+what is missing is the toggle itself, so splitting leaves the shading as it was.
 
 ### Subdivision Surface — `MOD_subsurf.cc`
 🟡 `levels`, `subdivision_type` (Catmull-Clark / Simple) through

@@ -104,6 +104,28 @@ function uploadFaceShading(exp, geometry, vertexCount, triCount) {
   exp.fe_mod_set_face_smooth(triCount);
 }
 
+/* Edge sharpness, the way Blender's Edge Split reads it: a per-edge tag, not a
+   property inferred from the two faces beside it. `feSharpEdges` is a flat
+   Uint32Array of endpoint pairs (a0,b0,a1,b1,...) - exactly the shape the edit
+   session's fe_edit_sharp_* exports already have, so committing an edit can hand
+   them over with no re-indexing. Returns the count the kernel accepted. */
+function uploadSharpEdges(exp, geometry) {
+  if (typeof exp.fe_mod_set_sharp_edges !== 'function' ||
+      typeof exp.fe_mod_sharp_edges_ptr !== 'function') return 0;
+  const pairs = geometry?.userData?.feSharpEdges;
+  if (!pairs || typeof pairs.length !== 'number' || (pairs.length & 1) !== 0) {
+    exp.fe_mod_set_sharp_edges(0);
+    return 0;
+  }
+  const cap = typeof exp.fe_mod_sharp_capacity === 'function' ? exp.fe_mod_sharp_capacity() : 0;
+  const ptr = exp.fe_mod_sharp_edges_ptr();
+  if (!cap || !ptr) { exp.fe_mod_set_sharp_edges(0); return 0; }
+  const use = Math.min(pairs.length >> 1, cap);
+  new Uint32Array(exp.memory.buffer, ptr, use * 2).set(pairs.subarray(0, use * 2));
+  if (exp.fe_mod_set_sharp_edges(use) !== 1) return 0;
+  return typeof exp.fe_mod_sharp_edge_count === 'function' ? exp.fe_mod_sharp_edge_count() : use;
+}
+
 /* Read the shading back out, so the next modifier in the stack starts from the
    same answer instead of guessing again from split normals. */
 function readFaceShading(exp, geometry, triCount) {
@@ -199,6 +221,9 @@ function runCppKernel(geometry, capsFn, call, prepare, vertexWeights) {
         exp.fe_mod_set_vgroup(0);
       }
     }
+    /* Sharp edges ride with the mesh the way the face shading does. Kernels that
+       do not read them are unaffected; Edge Split refuses to invent them. */
+    uploadSharpEdges(exp, geometry);
     if (prepare && prepare(exp) === false) return null;
     if (call(exp) !== 0) return null;
     const counts = new Uint32Array(exp.memory.buffer, exp.fe_mod_counts_ptr(), 2);
@@ -849,6 +874,13 @@ function subdivideViaCpp(geometry, levels, simple) {
     if (geometry.index) idxView.set(geometry.index.array.subarray(0, base.t * 3));
     else for (let i = 0; i < base.t * 3; i++) idxView[i] = i;
     if (hasUv) new Float32Array(buf, exp.fe_mod_in_uv_ptr(), base.v * 2).set(attrs.uv.array.subarray(0, base.v * 2));
+    /* The source normals have to go up with the rest: uploadFaceShading() reads
+       flat-vs-smooth off them when the geometry carries no stored flags, and
+       without them it sees a zeroed buffer, calls every face smooth, and
+       subdivides a flat cube into a rounded one. */
+    if (attrs.normal && attrs.normal.itemSize === 3 && typeof exp.fe_mod_in_nrm_ptr === 'function') {
+      new Float32Array(buf, exp.fe_mod_in_nrm_ptr(), base.v * 3).set(attrs.normal.array.subarray(0, base.v * 3));
+    }
     exp.fe_mod_set_counts(base.v, base.t);
     uploadFaceShading(exp, geometry, base.v, base.t);
     const built = exp.fe_mod_subdivide(levels, simple ? 1 : 0);
@@ -1367,8 +1399,19 @@ export function edgeSplitGeometry(geometry, { splitAngle = 30, useAngle = true, 
   if (viaCpp) return viaCpp;
   /* JS fallback: the same union-find over the faces around every vertex. */
   const src = geometry, p = assertPositions(src), idx = sourceIndices(src);
-  const stored = storedFaceShading(src, idx.length / 3);
-  const useSharpReal = !!(useSharp && stored);
+  /* Sharpness is a per-edge tag, as the kernel reads it. The fallback used to
+     infer it from two neighbouring faces disagreeing about smooth/flat shading,
+     which is not Blender's rule - it asks `!BM_elem_flag_test(e,
+     BM_ELEM_SMOOTH)`, on the edge. */
+  const sharpPairs = src?.userData?.feSharpEdges;
+  const sharpSet = new Set();
+  if (useSharp && sharpPairs && typeof sharpPairs.length === 'number') {
+    for (let i = 0; i + 1 < sharpPairs.length; i += 2) {
+      const a = sharpPairs[i], b = sharpPairs[i + 1];
+      sharpSet.add(a < b ? `${a}:${b}` : `${b}:${a}`);
+    }
+  }
+  const useSharpReal = useSharp && sharpSet.size > 0;
   if (!useAngle && !useSharpReal) return updateBounds(src.clone());
   const faces = idx.length / 3;
   const fn = new Float32Array(faces * 3);
@@ -1386,7 +1429,7 @@ export function edgeSplitGeometry(geometry, { splitAngle = 30, useAngle = true, 
     for (let k = 0; k < 3; k++) {
       const a = idx[f*3+k], b = idx[f*3+(k+1)%3];
       const key = a < b ? a+':'+b : b+':'+a;
-      if (!edges.has(key)) edges.set(key, { count: 0, faces: [] });
+      if (!edges.has(key)) edges.set(key, { key, count: 0, faces: [] });
       const e = edges.get(key);
       e.count++;
       if (e.faces.length < 2) e.faces.push(f);
@@ -1402,7 +1445,9 @@ export function edgeSplitGeometry(geometry, { splitAngle = 30, useAngle = true, 
         if (fn[fa*3]*fn[fb*3] + fn[fa*3+1]*fn[fb*3+1] + fn[fa*3+2]*fn[fb*3+2] < threshold) split = true;
       }
     }
-    if (!split && pair && useSharpReal && !!stored[e.faces[0]] !== !!stored[e.faces[1]]) split = true;
+    /* Upstream splits a tagged edge wherever two or more faces meet there, not
+       only on a clean two-face edge. */
+    if (!split && useSharpReal && e.count >= 2 && sharpSet.has(e.key)) split = true;
     e.split = split;
   }
   const byVert = Array.from({ length: p.count }, () => []);
@@ -1447,7 +1492,15 @@ export function edgeSplitGeometry(geometry, { splitAngle = 30, useAngle = true, 
   g.setAttribute('uv', new THREE.Float32BufferAttribute(outUv, 2));
   g.setIndex(Array.from(cornerOut));
   g.computeVertexNormals();
-  if (stored) g.userData.feFaceShading = Array.from(stored);
+  const faceFlags = storedFaceShading(src, faces);
+  if (faceFlags) g.userData.feFaceShading = Array.from(faceFlags);
+  /* A split edge loses its tag on both halves - each is now a boundary edge
+     with one face - so only the ones still unsplit are worth carrying. */
+  if (useSharpReal) {
+    const kept = [];
+    for (const e of edges.values()) if (!e.split && sharpSet.has(e.key)) kept.push(...e.key.split(':').map(Number));
+    if (kept.length) g.userData.feSharpEdges = new Uint32Array(kept);
+  }
   return updateBounds(g);
 }
 

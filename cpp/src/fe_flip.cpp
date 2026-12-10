@@ -469,9 +469,9 @@ FE_EXPORT int32_t fe_flip_step(
     const Hat wyH = clampHat(hats.cy, static_cast<int32_t>(g.ny) - 1);
     const Hat wzH = clampHat(hats.fz, static_cast<int32_t>(g.nz));
 
-    splatFace(g.u, g.uW, ux, uy, uz, vx, [](uint32_t a, uint32_t b, uint32_t c) { return uIndex(a, b, c); });
-    splatFace(g.v, g.vW, vxH, vyH, vzH, vy, [](uint32_t a, uint32_t b, uint32_t c) { return vIndex(a, b, c); });
-    splatFace(g.w, g.wW, wxH, wyH, wzH, vz, [](uint32_t a, uint32_t b, uint32_t c) { return wIndex(a, b, c); });
+    splatFace(g.u, g.uW, ux, uy, uz, vx, [](uint32_t x0, uint32_t y0, uint32_t z0) { return uIndex(x0, y0, z0); });
+    splatFace(g.v, g.vW, vxH, vyH, vzH, vy, [](uint32_t x0, uint32_t y0, uint32_t z0) { return vIndex(x0, y0, z0); });
+    splatFace(g.w, g.wW, wxH, wyH, wzH, vz, [](uint32_t x0, uint32_t y0, uint32_t z0) { return wIndex(x0, y0, z0); });
 
     /* Occupancy: the cell the particle is *in*, and a smooth fill for the
        surface-tension force. Spreading occupancy over the eight hats would grow
@@ -484,7 +484,7 @@ FE_EXPORT int32_t fe_flip_step(
       splatFace(g.fill, nullptr, clampHat(hats.cx, static_cast<int32_t>(g.nx) - 1),
                 clampHat(hats.cy, static_cast<int32_t>(g.ny) - 1),
                 clampHat(hats.cz, static_cast<int32_t>(g.nz) - 1), 1.0f,
-                [](uint32_t a, uint32_t b, uint32_t c) { return cellIndex(a, b, c); });
+                [](uint32_t x0, uint32_t y0, uint32_t z0) { return cellIndex(x0, y0, z0); });
     }
     continue;
   }
@@ -881,8 +881,11 @@ FE_EXPORT int32_t fe_flip_step(
         const float centre = q[c];
         float sum = 0.0f;
         const uint32_t* row = neighbour + static_cast<size_t>(n) * 6u;
-        for (uint32_t dir = 0; dir < 6; ++dir) {
-          const uint32_t nb = row[dir];
+        /* `side`, not `dir`: `dir` is the descent direction of the conjugate
+           gradient in this scope, and a stencil direction is a different
+           thing. GCC reports the shadow; Clang does not. */
+        for (uint32_t side = 0; side < 6; ++side) {
+          const uint32_t nb = row[side];
           if (nb == NEIGHBOUR_SOLID) continue;
           if (nb == NEIGHBOUR_AIR) sum += centre * invh2;
           else sum += (centre - q[nb]) * invh2;

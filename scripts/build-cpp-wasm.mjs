@@ -117,6 +117,7 @@ const REQUIRED_EXPORTS = [
   'fe_mod_solidify','fe_mod_wireframe','fe_mod_edge_split','fe_mod_laplacian_smooth','fe_mod_screw','fe_mod_build','fe_mod_bevel','fe_mod_boolean','fe_mod_target_uv_ptr','fe_mod_displace','fe_mod_wave','fe_mod_cast','fe_mod_twist','fe_mod_simple_deform','fe_mod_array','fe_mod_array_ex',
   'fe_mod_subdivide','fe_mod_decimate','fe_mod_decimate_collapse',
   'fe_mod_in_nrm_ptr','fe_mod_face_smooth_ptr','fe_mod_set_face_smooth',
+  'fe_mod_sharp_edges_ptr','fe_mod_sharp_capacity','fe_mod_set_sharp_edges','fe_mod_sharp_edge_count',
   'fe_mod_derive_face_smooth','fe_mod_shade',
   'fe_mod_matrix_ptr','fe_mod_target_begin','fe_mod_target_counts_ptr','fe_mod_target_pos_ptr',
   'fe_mod_target_idx_ptr','fe_mod_sd_bind','fe_mod_sd_upload','fe_mod_sd_apply',

@@ -86,9 +86,40 @@ struct ModSession {
      spells as dvert == nullptr: the factor then has no effect at all. */
   float* vg = nullptr;
   uint32_t vgOn = 0;
+  /* Per-edge sharp marks, one hash slot per edge. Upstream's Edge Split reads
+     BM_ELEM_SMOOTH on the edge itself - `!BM_elem_flag_test(e, BM_ELEM_SMOOTH)`
+     - so an edge is sharp because it was tagged sharp, not because the two
+     faces beside it disagree, which is the proxy this kernel used to
+     substitute. Three parallel arrays: state (0 empty, 1 sharp), and the two
+     endpoints, which are what resolves a hash collision. */
+  uint8_t* sharp = nullptr;
+  uint32_t* sharpA = nullptr;
+  uint32_t* sharpB = nullptr;
+  uint32_t* sharpIn = nullptr;  /* the bridge's upload: pairs of endpoints */
+  uint32_t sharpCap = 0;        /* slots; always a power of two */
+  uint32_t sharpCount = 0;      /* edges actually marked */
+  uint32_t sharpOn = 0;         /* 1 when an edge list was uploaded */
 };
 
 ModSession g_s;
+
+/* Edge sharpness: a hash set of vertex pairs, probed with both endpoints kept
+   so a collision is a miss and not a wrong answer. */
+inline uint32_t sharpHash(uint32_t a, uint32_t b, uint32_t cap) {
+  return (a * 73856093u ^ b * 19349663u) & (cap - 1u);
+}
+
+inline bool sharpIsEdge(uint32_t a, uint32_t b) {
+  if (!g_s.sharp || !g_s.sharpCap) return false;
+  if (a > b) { const uint32_t tmp = a; a = b; b = tmp; }
+  const uint32_t cap = g_s.sharpCap;
+  for (uint32_t probe = 0; probe < cap; ++probe) {
+    const uint32_t i = (sharpHash(a, b, cap) + probe) & (cap - 1u);
+    if (g_s.sharp[i] == 0u) return false;
+    if (g_s.sharpA[i] == a && g_s.sharpB[i] == b) return true;
+  }
+  return false;
+}
 
 inline float deformWeight(uint32_t i, int32_t invert) {
   if (!g_s.vgOn) return 1.0f;
@@ -1682,6 +1713,8 @@ FE_EXPORT int32_t fe_mod_begin(uint32_t vert_capacity, uint32_t tri_capacity, ui
   g_s.sdBound = 0; g_s.sdTriN = 0;
   g_s.latRest = nullptr; g_s.latDef = nullptr; g_s.latN = 0;
   g_s.vg = nullptr; g_s.vgOn = 0;
+  g_s.sharp = nullptr; g_s.sharpA = nullptr; g_s.sharpB = nullptr; g_s.sharpIn = nullptr;
+  g_s.sharpCap = 0; g_s.sharpCount = 0; g_s.sharpOn = 0;
   if (vert_capacity == 0 || tri_capacity == 0) return -3;
   if (vert_capacity > MOD_MAX_VERTS || tri_capacity > MOD_MAX_TRIS) return -2;
 
@@ -1691,7 +1724,25 @@ FE_EXPORT int32_t fe_mod_begin(uint32_t vert_capacity, uint32_t tri_capacity, ui
   bytes += static_cast<uint64_t>(uvCap) * 4u * 2u;
   bytes += static_cast<uint64_t>(t) * 3u * 4u * 2u;
   bytes += 8u;
-  if (bytes > MOD_ARENA_BUDGET - 2u * 1024u * 1024u) return -2;
+  /* The sharp-edge set is only as large as the caller can fill.
+   *
+   * `vert_capacity` and `tri_capacity` are not the mesh: they are the room the
+   * caller reserves. Subdivision reserves 131072 vertices and 262144 triangles
+   * to hold several levels of result while handing over a 24-vertex cube.
+   * Sizing this table from either figure cost 8.5 MB of a 22 MB arena and made
+   * Subdivision's own fe_mod_begin fail. It is sized from the smaller of the
+   * two, and if even that does not fit the table is dropped and the session
+   * still opens: every kernel except Edge Split ignores the tags, and being
+   * unable to carry them is not a reason to refuse a subdivision. */
+  uint32_t sharpCap = nextPow2((v < t ? v : t) + 16u);
+  uint64_t sharpBytes = static_cast<uint64_t>(sharpCap) * 9u +
+                        static_cast<uint64_t>(sharpCap) * 2u * 4u;
+  if (bytes + sharpBytes > MOD_ARENA_BUDGET - 1024u * 1024u) {
+    sharpCap = 0u;
+    sharpBytes = 0u;
+  }
+  bytes += sharpBytes;
+  if (bytes > MOD_ARENA_BUDGET - 1024u * 1024u) return -2;
 
   fe_arena_reset();
   g_mod_used = 0;
@@ -1713,6 +1764,15 @@ FE_EXPORT int32_t fe_mod_begin(uint32_t vert_capacity, uint32_t tri_capacity, ui
   g_s.counts = modArray<uint32_t>(2u);
   g_s.vg = modArray<float>(v);
   if (g_s.vg) for (uint32_t i = 0; i < v; ++i) g_s.vg[i] = 0.0f;
+  if (sharpCap) {
+    g_s.sharp = modArray<uint8_t>(sharpCap);
+    g_s.sharpA = modArray<uint32_t>(sharpCap);
+    g_s.sharpB = modArray<uint32_t>(sharpCap);
+    g_s.sharpIn = modArray<uint32_t>(sharpCap * 2u);
+    if (g_s.sharp) for (uint32_t i = 0; i < sharpCap; ++i) g_s.sharp[i] = 0u;
+    g_s.sharpCap = (g_s.sharp && g_s.sharpA && g_s.sharpB && g_s.sharpIn) ? sharpCap : 0u;
+  }
+  if (!g_s.sharpCap) { g_s.sharp = nullptr; g_s.sharpA = nullptr; g_s.sharpB = nullptr; g_s.sharpIn = nullptr; }
   g_s.matrix = modArray<float>(16u);
   if (g_s.matrix) {
     for (uint32_t i = 0; i < 16u; ++i) g_s.matrix[i] = 0.0f;
@@ -1756,6 +1816,47 @@ FE_EXPORT uint32_t fe_mod_set_vgroup(uint32_t count) {
   g_s.vgOn = 1;
   return 1;
 }
+
+/* ---- per-edge sharpness ------------------------------------------------
+ *
+ * Edge Split is the only kernel that reads this, and it needs the edges tagged
+ * sharp in edit mode. `pairs` is 2*count uint32s - a0, b0, a1, b1, ... - which
+ * is the shape the edit session's own sharp list already has, so committing an
+ * edit hands it over without re-indexing. */
+FE_EXPORT uint32_t fe_mod_sharp_edges_ptr(void) { return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(g_s.sharpIn)); }
+FE_EXPORT uint32_t fe_mod_sharp_capacity(void) { return g_s.sharpCap; }
+
+FE_EXPORT uint32_t fe_mod_set_sharp_edges(uint32_t count) {
+  if (!g_s.ready || !g_s.sharp) return 0;
+  g_s.sharpOn = 0;
+  g_s.sharpCount = 0;
+  for (uint32_t i = 0; i < g_s.sharpCap; ++i) g_s.sharp[i] = 0u;
+  /* Zero edges is a legitimate upload - "nothing is tagged" - and it still has
+     to clear the previous stage's set, which the loop above did. */
+  if (!count || !g_s.sharpIn) return 1;
+  if (count > g_s.sharpCap) return 0;
+  const uint32_t cap = g_s.sharpCap;
+  for (uint32_t k = 0; k < count; ++k) {
+    uint32_t a = g_s.sharpIn[k * 2u], b = g_s.sharpIn[k * 2u + 1u];
+    if (a == b || a >= g_s.vc || b >= g_s.vc) continue;
+    if (a > b) { const uint32_t tmp = a; a = b; b = tmp; }
+    uint32_t slot = 0xFFFFFFFFu;
+    for (uint32_t probe = 0; probe < cap; ++probe) {
+      const uint32_t i = (sharpHash(a, b, cap) + probe) & (cap - 1u);
+      if (g_s.sharp[i] == 0u) { slot = i; break; }
+      if (g_s.sharpA[i] == a && g_s.sharpB[i] == b) { slot = i; break; }  /* duplicate */
+    }
+    if (slot == 0xFFFFFFFFu) continue;
+    g_s.sharp[slot] = 1u;
+    g_s.sharpA[slot] = a;
+    g_s.sharpB[slot] = b;
+    ++g_s.sharpCount;
+  }
+  g_s.sharpOn = g_s.sharpCount ? 1u : 0u;
+  return 1;
+}
+
+FE_EXPORT uint32_t fe_mod_sharp_edge_count(void) { return g_s.sharpCount; }
 
 FE_EXPORT uint32_t fe_mod_set_face_smooth(uint32_t count) {
   if (!g_s.ready || !g_s.inSmooth) return 0;
@@ -4896,7 +4997,10 @@ FE_EXPORT int32_t fe_mod_edge_split(float split_angle, int32_t use_angle, int32_
   if (!v || !t) return -3;
 
   const bool do_split_angle = use_angle != 0 && split_angle < 3.14159265f;
-  const bool do_split_sharp = use_sharp != 0 && g_s.inSmooth != nullptr;
+  /* Sharp Edges reads a per-edge tag. With no edge list uploaded nothing is
+     tagged, so the toggle is inert - which is what upstream does to a mesh
+     whose edges are all smooth. */
+  const bool do_split_sharp = use_sharp != 0 && g_s.sharpOn != 0u;
   if (!do_split_angle && !do_split_sharp) {
     /* Nothing tagged: upstream hands the mesh straight back. */
     for (uint32_t i = 0; i < v * 3u; ++i) g_s.outPos[i] = g_s.inPos[i];
@@ -4952,12 +5056,19 @@ FE_EXPORT int32_t fe_mod_edge_split(float split_angle, int32_t use_angle, int32_
         if (d < threshold) split = true;
       }
     }
-    /* Sharp Edges: a sharp edge is one the two sides disagree about. This
-       pipeline stores one smooth flag per face, not per edge, so the edge
-       between a flat face and a smooth one - or between two faces that were
-       shaded separately - is the sharp edge the model actually carries. */
-    if (!split && pair && do_split_sharp && g_s.inSmooth[fa] != g_s.inSmooth[fb]) {
-      split = true;
+    /* Sharp Edges, upstream's rule exactly:
+     *
+     *   if ((e->l) && (e->l->next != e->l))          // two or more edge users
+     *     if (!BM_elem_flag_test(e, BM_ELEM_SMOOTH))
+     *       BM_elem_flag_enable(e, BM_ELEM_TAG);
+     *
+     * The edge is split because the edge is tagged, at any valence - not only
+     * on a clean two-face edge, and not because the faces beside it disagree
+     * about smooth/flat shading. That last part was this kernel's proxy and it
+     * gave a different answer from Blender on every mesh where a flat face
+     * borders a smooth one. */
+    if (!split && do_split_sharp && e.nf[i] >= 2u) {
+      if (sharpIsEdge(e.a[i], e.b[i])) split = true;
     }
     e.split[i] = split ? 1u : 0u;
   }
@@ -6685,10 +6796,12 @@ FE_EXPORT int32_t fe_mod_laplacian_smooth(int32_t repeat, float lambda, float la
   auto volume = [&](const float* pos) {
     float vol = 0.0f;
     for (uint32_t f = 0; f < t; ++f) {
-      const Vec3 a = readPos(pos, g_s.inIdx[f * 3]) - centroid;
-      const Vec3 b = readPos(pos, g_s.inIdx[f * 3 + 1]) - centroid;
-      const Vec3 c = readPos(pos, g_s.inIdx[f * 3 + 2]) - centroid;
-      vol += Vec3::dot(a, cross(b, c)) / 6.0f;
+      /* Not `a`, `b`, `c`: this kernel already has a Csr named `a` in scope, and
+         GCC reports the shadow even where Clang does not (/W4 catches it too). */
+      const Vec3 p0 = readPos(pos, g_s.inIdx[f * 3]) - centroid;
+      const Vec3 p1 = readPos(pos, g_s.inIdx[f * 3 + 1]) - centroid;
+      const Vec3 p2 = readPos(pos, g_s.inIdx[f * 3 + 2]) - centroid;
+      vol += Vec3::dot(p0, cross(p1, p2)) / 6.0f;
     }
     return absf(vol);
   };

@@ -102,44 +102,72 @@ test('useAngle false leaves the mesh alone', () => {
    The pipeline stores one smooth flag per face, never one per edge, so a sharp
    edge is one the two sides disagree about: it separates a flat face from a
    smooth one. These tests pin that rule to the face flags the mesh carries. */
-function shadedCube(flatFaces) {
-  const mesh = cube();
-  mesh.userData.feFaceShading = Array.from({ length: 12 }, (_, i) => (flatFaces.includes(i) ? 0 : 1));
+/* Sharpness is a per-edge tag in Blender - MOD_edgesplit.cc asks
+   `!BM_elem_flag_test(e, BM_ELEM_SMOOTH)` on the edge itself - so these tests
+   tag edges, not faces. */
+function withSharpEdges(mesh, pairs) {
+  mesh.userData.feSharpEdges = new Uint32Array(pairs.flat());
   return mesh;
 }
 
-test('sharp edges split where a flat face meets a smooth one', () => {
-  const src = shadedCube([0, 1]);          /* the first quad is flat */
+/* The four edges around the cube's first face, [0,3,2,1]. Tagging all four cuts
+   that face's corner ring free of the other five.
+
+   Tagging only *one* of them would correctly split nothing, and that is worth
+   stating because it is the mistake this test suite made first: the faces
+   around a corner form a cycle, and removing one edge from a cycle leaves a
+   connected path. Blender behaves the same way, so a one-edge half split is not
+   a bug to assert against. */
+const FACE_RING = [[0, 3], [3, 2], [2, 1], [1, 0]];
+
+test('a face tagged sharp around its whole ring cuts free of the rest', () => {
+  const src = withSharpEdges(cube(), FACE_RING);
   const out = edgeSplitGeometry(src, { splitAngle: 180, useAngle: false, useSharp: true });
-  assert.ok(out.attributes.position.count > 8, 'the flat face broke away from the smooth shell');
+  assert.ok(out.attributes.position.count > 8, 'the tagged face came away from the shell');
   assert.equal(out.index.count, 36, 'topology is never reordered');
   assert.deepEqual(sortedUniquePositions(out).length, 8, 'still the same eight corners in space');
 });
 
-test('sharp edges do nothing when every face is shaded the same way', () => {
-  for (const mesh of [shadedCube([]), shadedCube([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])]) {
-    const out = edgeSplitGeometry(mesh, { splitAngle: 180, useAngle: false, useSharp: true });
-    assert.equal(out.attributes.position.count, 8);
-    assert.deepEqual([...out.index.array], [...mesh.index.array]);
-  }
+test('one tagged edge does not tear a closed corner fan', () => {
+  /* A cycle minus one edge is a path: the fan stays connected, exactly as
+     Blender's union-find finds it. */
+  const src = withSharpEdges(cube(), [[0, 1]]);
+  const out = edgeSplitGeometry(src, { splitAngle: 180, useAngle: false, useSharp: true });
+  assert.equal(out.attributes.position.count, 8);
+});
+
+test('an untagged mesh does not split, whatever its face shading says', () => {
+  /* This is the regression the old kernel had: it called the edge between a
+     flat face and a smooth one sharp. Blender does not - an untagged edge is
+     smooth however its two faces happen to be shaded. */
+  const mesh = cube();
+  mesh.userData.feFaceShading = Array.from({ length: 12 }, (_, i) => (i < 2 ? 0 : 1));
+  const out = edgeSplitGeometry(mesh, { splitAngle: 180, useAngle: false, useSharp: true });
+  assert.equal(out.attributes.position.count, 8);
+  assert.deepEqual([...out.index.array], [...mesh.index.array]);
 });
 
 test('the two rules are independent: angle off, sharp on still splits', () => {
-  const src = shadedCube([0, 1]);
+  const src = withSharpEdges(cube(), FACE_RING);
   const angleOnly = edgeSplitGeometry(src, { splitAngle: 180, useAngle: true, useSharp: false });
   const sharpOnly = edgeSplitGeometry(src, { splitAngle: 180, useAngle: false, useSharp: true });
   const both = edgeSplitGeometry(src, { splitAngle: 180, useAngle: true, useSharp: true });
   assert.equal(angleOnly.attributes.position.count, 8, '180 degrees splits nothing by angle');
   assert.equal(sharpOnly.attributes.position.count, both.attributes.position.count, 'sharpness is not an angle');
+  assert.ok(sharpOnly.attributes.position.count > 8, 'the tag alone does split');
 });
 
 test('the face flags survive the split', () => {
-  const src = shadedCube([0, 1]);
+  /* One quad flat, the rest smooth, and that quad's ring tagged so the split
+     actually runs. Both carriers have to make it out: the shading the next
+     modifier reads, and the tags it may still need. */
+  const src = withSharpEdges(cube(), FACE_RING);
+  src.userData.feFaceShading = Array.from({ length: 12 }, (_, i) => (i < 2 ? 0 : 1));
   const out = edgeSplitGeometry(src, { splitAngle: 180, useAngle: false, useSharp: true });
   assert.ok(Array.isArray(out.userData.feFaceShading), 'the next modifier still knows what is flat');
   assert.equal(out.userData.feFaceShading.length, 12);
-  assert.equal(out.userData.feFaceShading[0], 0, 'the flat quad is still flat');
-  assert.equal(out.userData.feFaceShading[2], 1, 'and the smooth one is still smooth');
+  assert.deepEqual(out.userData.feFaceShading.slice(0, 2), [0, 0], 'the flat quad is still flat');
+  assert.equal(out.userData.feFaceShading[2], 1, 'and the smooth ones are still smooth');
 });
 
 test('a shared edge between two faces folds open, an open boundary never splits', () => {
