@@ -357,3 +357,34 @@ test('a Filament failure is visible in the render dialog, not only in the studio
   const source = stripComments(readFileSync('render-filament.js', 'utf8'));
   assert.match(source, /'\[data-filament-status\]'/, 'and the mount looks for it');
 });
+
+/* ---------------------------------------------------------------------------
+ * The tab that keeps running the old code.
+ *
+ * After the "still starting" fix the user reloaded and saw the same message.
+ * It was not in the source any more: the tab had been open since before it, and
+ * an open tab runs the scripts it parsed. No cache header reaches that - the
+ * code is already executing - so the page has to notice on its own.
+ * ------------------------------------------------------------------------- */
+
+test('the page reloads itself when it is older than the shipped shell', () => {
+  const engine = readFileSync('fe-cpp-engine.js', 'utf8');
+  const sw = readFileSync('sw.js', 'utf8');
+
+  /* The page reads the worker's version straight from the network. `no-store`
+     is the point: asking a cache for the cache version is how this fails. */
+  assert.match(engine, /fetch\('\.\/sw\.js', \{ cache: 'no-store' \}\)/,
+    'the version check must bypass the HTTP cache');
+  assert.match(engine, /reloaded = sessionStorage\.getItem\('fe-version-reload'\)/,
+    'and reload at most once per tab, or an upgrade becomes a reload loop');
+
+  /* The two copies of the version have to agree, or the check silently never
+     fires - which is the failure mode with the worst symptom: everything looks
+     deployed and nothing changes. */
+  const shipped = engine.match(/const SHIPPED_VERSION = '([^']+)'/);
+  const cached = sw.match(/const CACHE_NAME = '([^']+)'/);
+  assert.ok(shipped, 'the page must know which shell it is');
+  assert.ok(cached, 'and the worker must name its cache');
+  assert.equal(shipped[1], cached[1],
+    'SHIPPED_VERSION and CACHE_NAME must be the same string, or a stale tab is never asked to reload');
+});

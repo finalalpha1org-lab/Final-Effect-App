@@ -1546,3 +1546,29 @@ The whole boot chain is verified against the real runtime in the test file:
 both of which the bundle carries.
 
 703 tests pass.
+
+### Local fix: the tab was running last week's code
+
+The "still starting" fix shipped, and the user reloaded and saw the same
+message. It was not in `render-filament.js` any more — `grep` for it in the
+served file returns nothing. The tab had been open since before the fix, and an
+open tab keeps running the scripts it parsed. No response header reaches that:
+network-first, `no-store`, a new `CACHE_NAME` — all of them control what a
+*future* document download gets, and none of them touch closures that are
+already executing. This is the worst kind of bug to chase, because every
+deployment check says the fix is live.
+
+The page now reads `sw.js` with `cache: 'no-store'`, compares the `CACHE_NAME`
+in it against the `SHIPPED_VERSION` it booted with, and reloads itself once if
+they differ. The guard is per-tab in `sessionStorage`, so a worker mid-upgrade
+cannot start a reload loop.
+
+A test pins the two strings together. They are two copies of one fact, and if
+they drift the check silently never fires — which has the same symptom as the
+bug it exists to prevent.
+
+The bundle question, answered exactly: the glue is **1228 of 1228 lines**
+present inside `filament-bundle.js`, and the wasm decodes **byte-identical** to
+`vendor/filament/filament.wasm` (3,562,806 bytes, compared in a test).
+
+704 tests pass.

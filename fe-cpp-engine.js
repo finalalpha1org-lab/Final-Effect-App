@@ -2536,6 +2536,27 @@
     /* 8. Register PWA Service Worker cleanly (only on http/https production-compatible origins) */
     if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
       navigator.serviceWorker.register('./sw.js').catch(() => {});
+
+      /* A tab that has been open since before a fix is still running the
+         scripts it parsed, and no cache header can reach it: the code is
+         already executing. That is how a real fix looks like it did nothing.
+         Read the worker's version (unconditionally, straight from the network)
+         and compare it with the one this page booted with; if they differ,
+         reload once. The guard is per-tab, so a worker that is mid-upgrade
+         cannot start a reload loop. */
+      const SHIPPED_VERSION = 'final-effect-cpp-v95';
+      fetch('./sw.js', { cache: 'no-store' })
+        .then((response) => (response.ok ? response.text() : ''))
+        .then((text) => {
+          const match = text.match(/CACHE_NAME\s*=\s*'([^']+)'/);
+          if (!match || match[1] === SHIPPED_VERSION) return;
+          let reloaded = false;
+          try { reloaded = sessionStorage.getItem('fe-version-reload') === match[1]; } catch (_) {}
+          if (reloaded) return;
+          try { sessionStorage.setItem('fe-version-reload', match[1]); } catch (_) {}
+          location.reload();
+        })
+        .catch(() => {});
     }
   }
 
