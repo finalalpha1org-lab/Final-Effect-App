@@ -2153,6 +2153,12 @@
             setBarState();
             return;
           }
+          /* The active tool belongs to the category it was chosen from. Carrying
+             it across made a tool from the last category still "the tool" here:
+             Sphere's Factor slider and the proportional row stayed on screen
+             under Select, and every button in the new row was rendered
+             unselected because none of them was `state.tool`. */
+          state.tool = null;
           state.category = id;
           renderSheet();
           openSheet();

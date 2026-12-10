@@ -517,7 +517,7 @@ test('Edit Mode is entered from the mode dropdown and nowhere else', () => {
      groups are therefore visible too. */
   const subCss = html.slice(html.indexOf('#edit-sheet-tools {', barCss.length + html.indexOf('.edit-sheet-head {')), html.indexOf('.edit-tool {'));
   assert.match(subCss, /display: grid/, 'the tool row is a grid, not a strip that runs off the edge');
-  assert.match(subCss, /grid-template-columns: repeat\(auto-fill, minmax\(96px, 1fr\)\)/,
+  assert.match(subCss, /grid-template-columns: repeat\(auto-fill, minmax\(74px, 1fr\)\)/,
     'and it fills the width it has');
   assert.ok(!/overflow-x: auto/.test(subCss), 'nothing hides behind a sideways scroll');
   /* The panel floats; it does not wall the viewport in. */
@@ -855,4 +855,36 @@ test('a row whose id sets display can still be hidden', () => {
 
   /* And it is the row the bridge actually hides, for the tool it chooses. */
   assert.match(bridge, /pivotRow\.hidden = state\.category !== 'transform'/);
+});
+
+/* Screenshot three: the Vertices / Edges / Faces row was crushed under the tool
+   grid with its labels sliced, so the one control that decides what a selection
+   takes was unreachable. */
+test('the body cannot squash its rows, including the one that scrolls sideways', () => {
+  const html = readFileSync('index.html', 'utf8');
+  const bodyCss = html.slice(html.indexOf('#edit-sheet-body {'), html.indexOf('#edit-sheet-tools {'));
+  assert.match(bodyCss, /display: flex/, 'the body is a column');
+  assert.match(bodyCss, /#edit-sheet-body > \* \{ flex: none; \}/,
+    'its rows may not be squeezed');
+  /* The reason it matters here and not on the sheet: a flex item with its own
+     overflow gets an automatic minimum size of zero, so the mode row - which
+     has overflow-x: auto - shrinks to nothing and its buttons spill over. */
+  const modeCss = html.slice(html.indexOf('.edit-mode-row {'), html.indexOf('.edit-mode-hint {'));
+  assert.match(modeCss, /overflow-x: auto/, 'the mode row is one of those items');
+  assert.match(modeCss, /\.edit-mode-row \.tool \{ flex: none/, 'and its own buttons do not shrink either');
+
+  /* The row is a direct child of the body, so the rule reaches it. */
+  const body = html.slice(html.indexOf('<div id="edit-sheet-body">'), html.indexOf('<p class="edit-hint"'));
+  assert.match(body, /<div class="edit-mode-row" id="edit-mode-row"/, 'the mode row lives in the body');
+});
+
+test('changing category forgets the tool that belonged to the old one', () => {
+  const bridge = readFileSync('edit-mode.js', 'utf8');
+  const handler = bridge.slice(bridge.indexOf('state.category = id;') - 500, bridge.indexOf('state.category = id;') + 200);
+  /* Sphere's Factor slider and the proportional row followed Select into
+     view because `state.tool` still named a tool from Transform. */
+  assert.match(handler, /state\.tool = null;[\s\S]{0,120}state\.category = id;/,
+    'the tool is cleared before the new category is rendered');
+  /* And nothing downstream assumes it is a tool that exists. */
+  assert.match(bridge, /const tool = BY_ID\.get\(state\.tool\);/, 'the lookup is a Map.get, which tolerates null');
 });

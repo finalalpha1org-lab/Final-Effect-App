@@ -1454,3 +1454,29 @@ Measured tiers after the change, for a phone reporting 3:
 
 695 tests pass. Three are new: the phone floor, the pivot row's hidden rule, and
 the tool grid.
+
+### Local fix: the mode row was crushed, and a tool outlived its category
+
+**The Vertices / Edges / Faces row was unreachable.** The previous fix stopped
+the *sheet's* children being squeezed; the body's were still free to shrink, and
+`#edit-sheet-body` is itself a flex column. The rule that decides the damage is
+subtle: a flex item whose own `overflow` is not `visible` gets an automatic
+minimum size of **zero**, not `auto`. The mode row sets `overflow-x: auto`, so
+it was allowed to collapse to nothing and its three buttons spilled over the row
+below instead of the body scrolling - which is exactly the sliced, unpressable
+strip in the report. `#edit-sheet-body > * { flex: none }`.
+
+**The tools are smaller and the panel scrolls.** Cell `min-width` 96px → 74px,
+button height 38px → 30px, label 11.5px → 10.5px, icons 18px → 14px. On a
+360px phone that is four cells per row instead of three, and the user asked for
+smaller and scrollable rather than fewer.
+
+**A tool outlived its category.** Switching category set `state.category` and
+re-rendered, but left `state.tool` naming a tool from the *previous* category.
+Coming back to Select with Transform's Sphere still "active" showed Sphere's
+Factor slider and the proportional row under the Select tools, and left every
+button in the row drawn unselected because none of them matched. The category
+switch clears the tool first. `BY_ID.get(null)` is a Map miss, so nothing
+downstream has to change.
+
+697 tests pass.

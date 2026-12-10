@@ -1984,6 +1984,13 @@ body.anim-graph-mode #anim-graph-channel{display:inline-flex}
   overscroll-behavior: contain;
   scrollbar-width: none;
 }
+/* Nothing inside the body may be squeezed either. This is not the same rule as
+   the one on the sheet: a flex item whose own overflow is not `visible` - the
+   mode row has `overflow-x: auto` - gets an automatic minimum size of zero, so
+   it shrinks away completely and its buttons spill over the row below instead
+   of the body scrolling. That is the row of Vertices / Edges / Faces sitting
+   under the tool grid with its labels cut off. */
+#edit-sheet-body > * { flex: none; }
 #edit-sheet-body::-webkit-scrollbar { display: none; }
 #edit-sheet-tools { flex: none; }
 /* The category row and Done stay put while the body under them scrolls: the one
@@ -2100,9 +2107,13 @@ body.anim-graph-mode #anim-graph-channel{display:inline-flex}
    category in front of the user at once, so the groups read as groups. */
 #edit-sheet-tools {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  /* Narrower cells, so a phone fits three to four per row instead of three and
+     the whole category is one short scroll rather than a long one. The user
+     asked for the tools smaller and scrollable, and a category is eight rows
+     tall on a 360px phone at anything wider than this. */
+  grid-template-columns: repeat(auto-fill, minmax(74px, 1fr));
   align-items: stretch;
-  gap: 5px;
+  gap: 4px;
   padding-bottom: 2px;
 }
 /* A group is a run of tools with a hairline drawn across the top of its first
@@ -2120,23 +2131,24 @@ body.anim-graph-mode #anim-graph-channel{display:inline-flex}
   display: flex;
   align-items: center;
   justify-content: flex-start;
-  gap: 6px;
+  gap: 4px;
   min-width: 0;
-  min-height: 38px;
-  padding: 7px 9px;
-  border-radius: 8px;
+  min-height: 30px;
+  padding: 4px 6px;
+  border-radius: 7px;
   background: #1e2230;
   border: 1px solid #2a2f42;
   color: #cbd5e1;
-  font-size: 11.5px;
+  font-size: 10.5px;
   font-weight: 500;
-  line-height: 1.15;
+  line-height: 1.1;
   /* A grid cell is not always wide enough for "Shrink / Fatten"; the label
      clips rather than pushing the button out of its column. */
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.edit-tool .ico { width: 14px; height: 14px; flex: none; }
 .edit-tool > span { overflow: hidden; text-overflow: ellipsis; }
 .edit-tool .ico { width: 18px; height: 18px; }
 .edit-tool:active { transform: scale(.97); }
