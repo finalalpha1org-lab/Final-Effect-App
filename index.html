@@ -3257,7 +3257,13 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
               <option value="eevee_cpp">🚀 FE Eevee (WebGL + Post-FX)</option>
               <option value="filament">🔆 Filament (Google PBR)</option>
             </select>
-            <p id="render-filament-note" class="render-engine-note" hidden>Filament runs its own engine on its own canvas. The first render downloads ~3.5 MB once; it is not in the portable build.</p>
+            <!-- This note used to warn about a 3.5 MB download and say Filament
+                 was missing from the portable build. Neither is true any more:
+                 filament-bundle.js carries the runtime and the wasm, so there is
+                 nothing to download, and the bundle ships in the single-file
+                 build too. The yellow warning told the user to expect a failure
+                 that no longer exists. -->
+            <p id="render-filament-note" class="render-engine-note" hidden>Filament is built in - no download, and it works offline. It renders on its own canvas with its own PBR pipeline, so samples and bounces do not apply.</p>
           </div>
           <div class="render-row">
             <label for="render-aspect-select">Frame Aspect</label>
@@ -7315,7 +7321,15 @@ function getAnnotationGroup(eng) {
 }
 
 function pick3DAnnotationPoint(event) {
-  const eng = FE.engines?.core, rendererCanvas = eng?.renderer?.domElement;
+  /* The core engine exposes its renderer as `r` (see the object at the end of
+     the mount); there is no `renderer` key. Reading the wrong name returned
+     undefined, the function returned null on its second line, and the whole
+     Annotate tool was dead: the button toggled, the pointer events were bound,
+     and every stroke was discarded before it could start. `r.renderer` and
+     `domElement` are both checked so this cannot come back as a silent null. */
+  const eng = FE.engines?.core;
+  const renderer = eng?.r || eng?.renderer;
+  const rendererCanvas = renderer?.domElement;
   if (!eng?.sc || !rendererCanvas) return null;
   const rect = rendererCanvas.getBoundingClientRect();
   if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) return null;
@@ -8677,6 +8691,13 @@ FE.register('core',{
     oc.rotateSpeed = GLOBAL_SETTINGS.sensitivity||1.0;
     oc.enableTouch = true;
     oc.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
+    /* OrbitControls fires start/end around a gesture but does not keep a flag,
+       and the performance governor needs one: a finger orbiting the model costs
+       frame time the resting scene does not, and reading those frames as "the
+       device is slow" is what made the resolution step down mid-drag. */
+    let orbitDragging = false;
+    oc.addEventListener('start', () => { orbitDragging = true; });
+    oc.addEventListener('end', () => { orbitDragging = false; });
     
     window.renderer = r;
     window.camera = viewportCamera;
@@ -8905,6 +8926,12 @@ FE.register('core',{
     };
 
     let isGizmoDragging = false;
+    /* These two are declared inside this closure, so a module outside it - the
+       performance governor in fe-cpp-engine.js - cannot see them however it
+       writes the expression. Publishing them is what lets the governor tell a
+       drag frame from a resting frame; without it the check silently reads
+       undefined and the resolution steps down mid-gesture. */
+    window.FEInputBusy = () => !!(isGizmoDragging || isTransformSliderInteracting || orbitDragging);
     const dragStartPos = new THREE.Vector3();
     const dragStartRot = new THREE.Euler();
     const dragStartScale = new THREE.Vector3(1, 1, 1);
@@ -9134,7 +9161,7 @@ FE.register('core',{
     });
 
     Object.assign(this,{
-      sc,viewportCamera,sceneCamera,sceneCameraTarget,r,oc,transformControls,viewHelper,getActiveCamera:()=>isCameraView?sceneCamera:viewportCamera,getShadingMode:()=>currentShadingMode,activateOrbitCamera,replaceSceneCamera,replaceViewportCamera,viewportOrbitTarget:oc.target.clone(),cube,blenderCam,blenderCamLines:blenderCam.lines,blenderLight,light:blenderLight.light,shadowFloor,spotTarget,dirTarget,grid,cursor3d,d,fillLight,amb,cubeMat
+      sc,viewportCamera,sceneCamera,sceneCameraTarget,r,oc,transformControls,get orbitDragging(){return orbitDragging},viewHelper,getActiveCamera:()=>isCameraView?sceneCamera:viewportCamera,getShadingMode:()=>currentShadingMode,activateOrbitCamera,replaceSceneCamera,replaceViewportCamera,viewportOrbitTarget:oc.target.clone(),cube,blenderCam,blenderCamLines:blenderCam.lines,blenderLight,light:blenderLight.light,shadowFloor,spotTarget,dirTarget,grid,cursor3d,d,fillLight,amb,cubeMat
     });
 
     const cloneHistoryData=value=>{try{return structuredClone(value)}catch(error){try{return JSON.parse(JSON.stringify(value))}catch(error2){return value&&typeof value==='object'?{...value}:value}}};
@@ -9368,6 +9395,13 @@ FE.register('core',{
           }
         }
         this.taa.setBlend(GLOBAL_SETTINGS.taaBlend || 0.12);
+        /* A drag is not a still frame. At the resting blend of 0.12 each frame
+           is 88% the previous one, so while the camera moves the picture trails
+           its own position by several frames - which is exactly what "the
+           quality drops when I manipulate" looks like. The pass is told here
+           when a gesture is in progress; it also cannot ask, because the flags
+           live in the viewport's closure. */
+        this.taa.setInteractive?.(typeof window.FEInputBusy === 'function' && window.FEInputBusy());
         if (this._taaCam !== activeCam) { this._taaCam = activeCam; this.taa.reset(); }
       }
       if (this._highRefreshApplied !== !!GLOBAL_SETTINGS.highRefresh) {

@@ -15,7 +15,7 @@
  *
  * The separation is the whole point, so it is enforced by construction:
  *   - nothing here reads or writes FE.engines.core
- *   - the 3.5 MB wasm is fetched only when this studio is opened
+ *   - the runtime is loaded only when this studio is opened
  *   - if Filament fails to start, the rest of the app is unaffected, because
  *     it never depended on it
  * =========================================================================
@@ -40,10 +40,9 @@
 
   let runtimePromise = null;
 
-  /* Filament is downloaded on first use and then kept. It is never inlined
-     into the single-file build: 3.5 MB in every download for a mode most
-     people never open is a bad trade, and the standalone build says so in the
-     UI rather than failing silently later. */
+  /* The runtime lives in filament-bundle.js and is injected on first use, so
+     the 5.4 MB is not paid by the visits that never open this studio - and the
+     offline build still has the engine, because the file ships with the app. */
   function loadRuntime() {
     if (runtimePromise) return runtimePromise;
     runtimePromise = (async () => {
@@ -164,8 +163,8 @@
       const el = viewport?.querySelector?.('.empty');
       if (el) {
         el.innerHTML = isError
-          ? `<b>Filament could not start</b>${text}<br><small>Our own engine is unaffected - this studio is separate.</small>`
-          : `<b>Filament</b>${text}`;
+          ? `<b>Filament could not start</b><br>${text}<br><small>Our own engine is unaffected - this studio is separate.</small>`
+          : `<b>${text}</b>`;
         el.style.display = '';
       }
       /* Only failures go to the dialog's progress line: normal progress is the
@@ -178,19 +177,27 @@
       }
     };
 
+    /* Each step reports itself, so a failure names the step that failed instead
+       of a generic "Filament failed". The status goes to the progress line in
+       the render dialog and to the .empty card in the studio. */
+    const bootStep = (text) => setStatus('Filament: ' + text);
+
     const init = async () => {
-      setStatus('Downloading the Filament runtime…');
+      bootStep('loading the runtime…');
       Filament = await loadRuntime();
       if (state.destroyed) return;
+      bootStep('creating the engine…');
 
       /* Engine.create wants a real WebGL2 canvas; that is the documented
          entry point and the one the official viewer uses. */
       state.engine = Filament.Engine.create(canvas);
+      bootStep('swap chain…');
       state.swapChain = state.engine.createSwapChain();
       state.renderer = state.engine.createRenderer();
       state.scene = state.engine.createScene();
       state.view = state.engine.createView();
       state.view.setScene(state.scene);
+      bootStep('camera…');
 
       state.cameraEntity = Filament.EntityManager.get().create();
       state.camera = state.engine.createCamera(state.cameraEntity);
@@ -213,6 +220,34 @@
          would be the kind of mistake only a running browser would show. */
       builder.build(state.engine, light);
 
+      /* A Filament View has no viewport of its own until one is set, and an
+         unset viewport is 0x0 - a renderer that draws nothing, on every device,
+         however many entities are in the scene. The resize() method already
+         set it, but that only ran on a window resize, so the first paint after
+         boot happened with an empty viewport. Setting it here, before the loop
+         starts, is what makes anything visible at all. */
+      const startW = canvas.width || canvas.clientWidth || 1;
+      const startH = canvas.height || canvas.clientHeight || 1;
+      /* The swap chain's surface is the canvas it was made from - SwapChain
+         exposes no resize in the JS bindings - so the drawing buffer is the
+         thing to size. A canvas created with width=450 height=800 attributes
+         has that as its buffer, which on a phone is neither its laid-out size
+         nor the device pixel ratio, and a mismatch there is a blurry or
+         clipped image. */
+      const dpr = Math.min(2, Math.max(1, global.devicePixelRatio || 1));
+      const bufW = Math.max(1, Math.round((canvas.clientWidth || startW) * dpr));
+      const bufH = Math.max(1, Math.round((canvas.clientHeight || startH) * dpr));
+      canvas.width = bufW;
+      canvas.height = bufH;
+      if (typeof state.view.setViewport === 'function') {
+        state.view.setViewport([0, 0, bufW, bufH]);
+      }
+      /* The projection was built from the attribute aspect (450x800); with the
+         real buffer in place it has to be rebuilt or the image is stretched. */
+      state.camera.setProjectionFov(45, bufW / Math.max(1, bufH), 0.1, 1000,
+        Filament.Camera$Fov.VERTICAL);
+
+      bootStep('glTF loader…');
       state.loader = state.engine.createAssetLoader();
       setStatus('Drop a .glb or .gltf here, or press Load model.');
       const el = viewport?.querySelector('.empty');
@@ -269,8 +304,26 @@
       /* loadResources is asynchronous and takes an onDone; the wasm has no
          network access for textures, so embedded ones resolve and external
          ones simply do not - which the promise reports rather than hiding. */
+      /* `loadResources` is asynchronous and takes an onDone. It used to be
+         called and then ignored, so this returned before a single texture had
+         been decoded: the entities were in the scene but had nothing to draw
+         with, which is a model that is loaded and invisible. Wait for the
+         callback, with the resource ids collected as they fail. */
       const missing = [];
-      asset.loadResources(() => {}, (uri) => missing.push(uri), '', 0);
+      await new Promise((resolve) => {
+        let settled = false;
+        const done = () => { if (!settled) { settled = true; resolve(); } };
+        try {
+          asset.loadResources(done, (uri) => missing.push(uri), '', 0);
+        } catch (error) {
+          console.warn('[Filament] loadResources threw:', error);
+          done();
+        }
+        /* A glTF with no external textures - the usual case for a workspace
+           export - may never call back, and blocking the dialog on that is
+           worse than drawing without it. */
+        setTimeout(done, 8000);
+      });
       if (missing.length) {
         console.warn('[Filament] external resources not available:', missing);
       }
@@ -301,7 +354,14 @@
         if (state.camera && Filament) {
           state.camera.setProjectionFov(45, w / Math.max(1, h), 0.1, 1000, Filament.Camera$Fov.VERTICAL);
         }
-        if (state.swapChain) state.swapChain.resize?.(w, h);
+          /* There is no swapChain.resize in the JS bindings - SwapChain has no
+           methods at all. Its surface comes from the canvas it was created
+           for, so resizing the drawing buffer here is what actually resizes
+           the surface; the optional call is kept only for builds that do
+           expose one. */
+        if (state.swapChain && typeof state.swapChain.resize === 'function') {
+          state.swapChain.resize(w, h);
+        }
         updateCamera();
       },
       unmount: () => {

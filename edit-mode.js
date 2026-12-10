@@ -2045,6 +2045,17 @@
     const handler = COMMANDS[id];
     if (!handler) { refresh(); return 0; }  /* gesture tools have no immediate action */
 
+    /* A tool that works on a selection did nothing at all when there was none:
+       the kernel returned 0, no undo entry appeared, and nothing was said. That
+       is indistinguishable from a broken button - which is what "some of the
+       tools do not work" was. Say what is missing, and say it before touching
+       the kernel so the toast cannot be mistaken for a failed operation. */
+    if (tool.needsSelection && exp.fe_edit_sel_count() === 0) {
+      toast(`${tool.label}: select something first`);
+      refresh();
+      return 0;
+    }
+
     const before = exp.fe_edit_undo_depth();
     let result = 0;
     try {

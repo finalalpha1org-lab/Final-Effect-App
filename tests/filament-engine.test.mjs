@@ -213,13 +213,18 @@ test('the Filament runtime is still fetched on demand, never eagerly', () => {
   assert.ok(!inStartup.includes('FEFilamentEngine.mount'), 'nothing mounts Filament during init');
 });
 
-test('the offline build says so instead of hanging on a download it cannot make', () => {
+test('a build without the engine says it is missing, and does not blame the network', () => {
+  /* The message used to promise a first-use download and blame the offline
+     build. Both stopped being true when the runtime moved into
+     filament-bundle.js, and a warning that describes a download nobody makes
+     sends the user looking for a network problem that is not there. */
   const bridge = readFileSync('fe-cpp-engine.js', 'utf8');
   const start = bridge.indexOf('async renderFilamentPreview()');
   const method = bridge.slice(start, bridge.indexOf('\n    },', start));
   assert.match(method, /if \(!engine\)/, 'a build without the engine says it is missing');
   assert.match(method, /engine\.available\(\)/, 'the engine reports its own availability');
-  assert.match(method, /offline/i, 'and the message names the reason');
+  assert.doesNotMatch(method, /downloads its runtime on first use/, 'no promise of a download the bundle removed');
+  assert.doesNotMatch(method, /this offline build has no network/, 'and no offline excuse either');
 });
 
 test('every studio the shell builds survives a control it does not have', () => {
@@ -387,4 +392,56 @@ test('the page reloads itself when it is older than the shipped shell', () => {
   assert.ok(cached, 'and the worker must name its cache');
   assert.equal(shipped[1], cached[1],
     'SHIPPED_VERSION and CACHE_NAME must be the same string, or a stale tab is never asked to reload');
+});
+
+test('the glTF loader waits for its resources before reporting the model loaded', async () => {
+  /* `loadResources` is asynchronous and takes an onDone callback. It used to
+     be called and immediately ignored, so loadGltf resolved before a texture
+     had been decoded: the entities were in the scene with nothing to draw
+     them, which reads exactly like "the model did not load". */
+  const src = readFileSync('render-filament.js', 'utf8');
+  const fn = src.slice(src.indexOf('loadGltf ='), src.indexOf('return {', src.indexOf('loadGltf =')));
+  assert.match(fn, /await new Promise/, 'the callback has to be awaited');
+  assert.match(fn, /asset\.loadResources\(done,/, 'and the onDone passed to it resolves that promise');
+  assert.match(fn, /setTimeout\(done, 8000\)/, 'with a cap, so a texture-less glTF cannot hang the dialog');
+  /* The old shape must not come back. */
+  assert.doesNotMatch(fn, /asset\.loadResources\(\(\) => \{\},/, 'fire-and-forget is the bug');
+});
+
+test('a Filament failure names the step it reached', () => {
+  const src = readFileSync('render-filament.js', 'utf8');
+  for (const step of ['loading the runtime…', 'creating the engine…', 'swap chain…', 'camera…', 'glTF loader…']) {
+    assert.ok(src.includes(`bootStep('${step}')`), `the ${step} step reports itself`);
+  }
+  /* The dialog used to say "Starting Filament…" straight over the mount's own
+     progress, so the screen never showed which step was running. */
+  const engine = readFileSync('fe-cpp-engine.js', 'utf8');
+  const filament = engine.slice(engine.indexOf('renderFilamentPreview'), engine.indexOf('mount.ready') + 200);
+  assert.ok(!filament.includes("say('Starting Filament…')"), 'the dialog must not talk over the boot steps');
+});
+
+test('the Filament view is sized before the first frame, not only on resize', () => {
+  /* A Filament View has no viewport until one is set and an unset viewport is
+     0x0. Setting it only in resize() meant the first paint - and every paint
+     after it, until the window was resized - happened into an empty rectangle:
+     engine up, model loaded, canvas blank. The official web example sizes the
+     viewport in the constructor for this reason. */
+  const src = readFileSync('render-filament.js', 'utf8');
+  const init = src.slice(src.indexOf('const init = async () =>'), src.indexOf('const lookAt ='));
+  assert.match(init, /setViewport\(\[0, 0, bufW, bufH\]\)/, 'init sets the viewport');
+  const viewportAt = init.indexOf('setViewport');
+  const loopAt = init.indexOf('loop();');
+  assert.ok(viewportAt > 0 && viewportAt < loopAt, 'and does it before starting the render loop');
+  assert.match(init, /canvas\.width = bufW;\s*\n\s*canvas\.height = bufH;/, 'the drawing buffer is sized from the layout');
+  assert.match(init, /devicePixelRatio/, 'at the device pixel ratio');
+  assert.match(init, /setProjectionFov\(45, bufW \/ Math\.max\(1, bufH\)/,
+    'the projection is rebuilt for the real aspect, or the image is stretched');
+});
+
+test('SwapChain is not asked for a resize it does not have', () => {
+  /* SwapChain in the JS bindings has no methods at all: its surface is the
+     canvas it was created from. An unguarded swapChain.resize() would throw. */
+  const src = readFileSync('render-filament.js', 'utf8');
+  assert.doesNotMatch(src, /swapChain\.resize\?\.\(/, 'optional-call shorthand hides that the method is missing');
+  assert.ok(/typeof state\.swapChain\.resize === 'function'/.test(src) || !/swapChain\.resize\(/.test(src));
 });

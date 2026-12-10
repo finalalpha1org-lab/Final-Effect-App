@@ -186,7 +186,7 @@ void main(){
 
     const opts = Object.assign({ blend: 0.12, srgb: null }, options || {});
     const state = {
-      ok: true, enabled: opts.enabled !== false,
+      ok: true, enabled: opts.enabled !== false, interactive: false,
       frame: 0, width: 0, height: 0, historyReady: false
     };
     let sceneTarget = null, history = null, write = null;
@@ -322,7 +322,10 @@ void main(){
         u.uCameraWorld.value.copy(camera.matrixWorld);
         u.uPrevViewProj.value.copy(prevViewProjection);
         u.uHistoryReady.value = state.historyReady ? 1 : 0;
-        u.uAlpha.value = Math.max(0.02, Math.min(1, opts.blend));
+        /* 0.5 while a camera or gizmo is moving: enough history to keep the
+           edges from crawling, little enough that the frame on screen is not
+           chasing where the camera used to be. */
+        u.uAlpha.value = Math.max(0.02, Math.min(1, opts.interactive ? 0.5 : opts.blend));
 
         quad.material = composite;
         renderer.setRenderTarget(write);
@@ -361,7 +364,18 @@ void main(){
         if (next && !state.enabled) state.historyReady = false;
         state.enabled = next;
       },
+      /* `blend` is how much of the new frame is used per frame, so 0.12 means
+         each frame is 88% the previous one. That is right for a still scene and
+         wrong the moment the camera moves: at 60 Hz the image is chasing a
+         position eight frames old, which reads as the picture losing detail
+         while the user drags - and the old code applied 0.12 during a drag
+         exactly as it did at rest. `blend` is passed in per frame from the
+         engine's tick, which knows whether a gesture is in progress. */
       setBlend(value) { opts.blend = Math.max(0.02, Math.min(1, Number(value) || 0.12)); },
+      /* A moving camera needs the current frame almost on its own; the pass
+         still runs, so lines are still sampled at the jittered positions, but
+         the accumulation stops lagging behind the drag. */
+      setInteractive(value) { opts.interactive = !!value; },
       reset, setSize, render,
       dispose() {
         [sceneTarget, history, write].forEach(target => target && target.dispose && target.dispose());

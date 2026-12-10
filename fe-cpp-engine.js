@@ -1199,11 +1199,12 @@
         window.FE?.toast?.('Filament is not available in this build');
         return 0;
       }
-      /* The portable build has no network. Saying so is better than a download
-         that hangs on a file:// page. */
+      /* The runtime is inside filament-bundle.js, so this only fires on a
+         checkout where the bundle and render-filament.js are both absent. The
+         old text blamed the network and promised a download; neither applies. */
       if (!engine.available()) {
-        say('Filament downloads its runtime on first use, and this offline build has no network. FE Cycles and FE Eevee still work here.');
-        window.FE?.toast?.('Filament is not available offline');
+        say('Filament is not in this build. FE Cycles and FE Eevee still work.');
+        window.FE?.toast?.('Filament is not available in this build');
         return 0;
       }
       if (!canvas) return 0;
@@ -1211,7 +1212,10 @@
       if (traceCanvas) traceCanvas.hidden = true;
       canvas.hidden = false;
       if (barEl) barEl.style.width = '0%';
-      say('Starting Filament…');
+      /* No "Starting Filament…" here: the mount reports its own boot step
+         through [data-filament-status] ("creating the engine…", "swap chain…"),
+         and an unconditional line over the top hid whichever step was running -
+         which is the one thing that makes a failure diagnosable. */
 
       try {
         /* Mount once and reuse. Re-mounting on every dropdown change would
@@ -1219,6 +1223,15 @@
            new WebGL context per visit. */
         if (!this._filamentMount) {
           this.teardownFilamentPreview();
+          /* The canvas carries width=450 height=800 as attributes, and a hidden
+             canvas has no layout box, so its client size can be 0 at mount
+             time. A swap chain built on a 0-wide surface draws nothing no
+             matter what is in the scene, so the drawing buffer is set from the
+             laid-out size when there is one and from the attributes otherwise. */
+          const fitW = Math.max(1, Math.round(canvas.clientWidth || canvas.width || 450));
+          const fitH = Math.max(1, Math.round(canvas.clientHeight || canvas.height || 800));
+          canvas.width = fitW;
+          canvas.height = fitH;
           this._filamentMount = engine.mount({ canvas, viewport: canvas.parentElement });
           this._filamentMountResize = () => {
             const w = canvas.clientWidth || canvas.width;
@@ -1233,7 +1246,9 @@
            call used to race it - which is the "still starting" failure, on
            every device. A rejection here is the real reason init() gave up, and
            saying it is better than a canvas that stays black. */
-        say('Starting Filament…');
+        /* The mount's own status already reads "Filament: creating the engine…"
+           and so on, through [data-filament-status]; saying "Starting Filament…"
+           over the top would hide which step it reached. */
         try {
           await mount.ready;
         } catch (error) {
@@ -1241,12 +1256,35 @@
           window.FE?.toast?.('Filament could not start');
           return 0;
         }
+        /* The viewport and swap chain are sized inside the mount, but the
+           dialog may have been laid out after the mount started - a phone
+           rotating, a bottom sheet opening. Re-stating the size once the engine
+           exists is cheap and removes a whole class of "canvas stays empty". */
+        try {
+          const rw = Math.max(1, Math.round(canvas.clientWidth || canvas.width));
+          const rh = Math.max(1, Math.round(canvas.clientHeight || canvas.height));
+          if (canvas.width !== rw || canvas.height !== rh) {
+            canvas.width = rw;
+            canvas.height = rh;
+          }
+          mount.resize(rw, rh);
+        } catch (resizeError) {
+          console.warn('[Filament] resize after boot failed:', resizeError);
+        }
         const bytes = this.buildWorkspaceGLBForFilament();
         if (bytes) {
           say('Uploading the workspace to Filament…');
           const result = await mount.loadGltf(bytes, 'workspace.glb');
           say(`Filament · ${result.entities} drawable${result.entities === 1 ? '' : 's'} · ${canvas.width}×${canvas.height}`);
-          window.FE?.toast?.(`Filament: ${result.entities} drawable${result.entities === 1 ? '' : 's'}`);
+          /* Zero drawables is a scene with nothing Filament can shade - the
+             export skipped every object, or the workspace only held empties.
+             Saying "0 drawables" over an empty canvas leaves the user to work
+             that out. */
+          if (!result.entities) {
+            window.FE?.toast?.('Filament: the workspace exported no drawable meshes');
+          } else {
+            window.FE?.toast?.(`Filament: ${result.entities} drawable${result.entities === 1 ? '' : 's'}`);
+          }
           if (result.missing && result.missing.length) {
             window.FE?.toast?.(`${result.missing.length} external file(s) not available to Filament`);
           }
@@ -1804,6 +1842,25 @@
       const dtMs = now - this.lastFrameTick;
       this.lastFrameTick = now;
       if (!this.ready || dtMs <= 0.2 || dtMs > 400) return;
+
+      /* A finger on the model is not a verdict on the device. Orbiting, dragging
+         the transform gizmo or a slider all cost frame time the resting scene
+         does not, and the governor used to read those frames as "this device is
+         slow" and step the resolution down *while the user was working* - the
+         quality visibly dropping as they dragged. Interaction is tracked here
+         and the samples are dropped; whatever the scene does when it settles is
+         what the tier should be judged on. */
+      /* The drag flags live inside index.html's closure, so they are read
+         through the one function that publishes them. Reading them by name
+         here would evaluate to undefined and the guard would never fire - the
+         same silent-no-op shape as the `needsSelection` flag. */
+      const interacting = typeof window.FEInputBusy === 'function' ? window.FEInputBusy() : false;
+      if (interacting) {
+        /* Do not let a long drag look like a long run of good frames either:
+           the average has to resume from real measurement, not from silence. */
+        this.lastPerfUpdate = now;
+        return;
+      }
 
       this.exports.fe_perf_push_frame_ms(dtMs);
       if (now - this.lastPerfUpdate < 1200) return;
@@ -2544,7 +2601,7 @@
          and compare it with the one this page booted with; if they differ,
          reload once. The guard is per-tab, so a worker that is mid-upgrade
          cannot start a reload loop. */
-      const SHIPPED_VERSION = 'final-effect-cpp-v95';
+      const SHIPPED_VERSION = 'final-effect-cpp-v96';
       fetch('./sw.js', { cache: 'no-store' })
         .then((response) => (response.ok ? response.text() : ''))
         .then((text) => {
