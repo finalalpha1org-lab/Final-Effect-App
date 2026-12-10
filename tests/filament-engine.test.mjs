@@ -154,3 +154,87 @@ test('every script a page loads is copied into the deploy build', () => {
     assert.ok(declared.has(script), `${script} is loaded by the page but never copied into build/client`);
   }
 });
+
+/* ---- The engine offered where engines are offered ------------------------ */
+
+test('Filament is one of the render engines in the Render Engine panel', () => {
+  /* The user's model, again: Blender offers Cycles and EEVEE in one dropdown
+     and you pick between them. Filament belongs in that dropdown, not on the
+     home screen as a studio of its own - and the home screen must not grow a
+     card for it. */
+  const html = readFileSync('index.html', 'utf8');
+  const select = html.slice(html.indexOf('id="render-engine-select"'));
+  const options = select.slice(0, select.indexOf('</select>'));
+  assert.match(options, /<option value="cycles_cpp">/);
+  assert.match(options, /<option value="eevee_cpp">/);
+  assert.match(options, /<option value="filament">/);
+
+  /* And no Filament card on the home screen. */
+  const home = html.slice(html.indexOf('const HOME_WORKSPACES = ['), html.indexOf('];', html.indexOf('const HOME_WORKSPACES = [')));
+  assert.ok(!home.includes("'filament'"), 'Filament is not a home-screen studio');
+  assert.ok(home.includes("'core'"), 'the workspace is still there');
+});
+
+test('choosing Filament routes to its own engine, not through the path tracer', () => {
+  const bridge = readFileSync('fe-cpp-engine.js', 'utf8');
+
+  /* The branch has to come before anything touches the trace target, and it
+     has to return - falling through would render the workspace with the path
+     tracer and then paint Filament over it. */
+  const start = bridge.indexOf('async startStillRender()');
+  const body = bridge.slice(start, bridge.indexOf('\n    },', start));
+  const filAt = body.indexOf("this.renderState.engine === 'filament'");
+  assert.ok(filAt > 0, 'startStillRender must know about Filament');
+  assert.match(body.slice(filAt, filAt + 160), /await this\.renderFilamentPreview\(\);\s*\n\s*return;/,
+    'it must return, not fall through into the trace');
+  assert.ok(body.indexOf('this.teardownFilamentPreview()') > filAt,
+    'other engines tear the Filament canvas down');
+
+  /* Rendering is a separate method so it can be read on its own. */
+  assert.match(bridge, /async renderFilamentPreview\(\) \{/);
+  assert.match(bridge, /teardownFilamentPreview\(\) \{/);
+
+  /* It owns its canvas; it must never draw into the trace canvas. */
+  const methodStart = bridge.indexOf('async renderFilamentPreview()');
+  const method = bridge.slice(methodStart, bridge.indexOf('\n    },', methodStart));
+  assert.match(method, /getElementById\('render-filament-canvas'\)/);
+  assert.ok(!/getContext\('2d'\)/.test(method), 'Filament does not draw into the 2D trace canvas');
+});
+
+test('the Filament runtime is still fetched on demand, never eagerly', () => {
+  /* Reaching Filament from the render panel must not turn its 3.5 MB into
+     something the page loads on startup: it is still only mounted when that
+     engine is chosen. */
+  const html = readFileSync('index.html', 'utf8');
+  assert.ok(!/src="[^"]*vendor\/filament/.test(html), 'no <script> tag for the runtime');
+
+  const bridge = readFileSync('fe-cpp-engine.js', 'utf8');
+  const inStartup = bridge.slice(0, bridge.indexOf('async startStillRender()'));
+  assert.ok(!inStartup.includes('FEFilamentEngine.mount'), 'nothing mounts Filament during init');
+});
+
+test('the offline build says so instead of hanging on a download it cannot make', () => {
+  const bridge = readFileSync('fe-cpp-engine.js', 'utf8');
+  const start = bridge.indexOf('async renderFilamentPreview()');
+  const method = bridge.slice(start, bridge.indexOf('\n    },', start));
+  assert.match(method, /if \(!engine\)/, 'a build without the engine says it is missing');
+  assert.match(method, /engine\.available\(\)/, 'the engine reports its own availability');
+  assert.match(method, /offline/i, 'and the message names the reason');
+});
+
+test('every studio the shell builds survives a control it does not have', () => {
+  /* The crash: buildStudio() removes the shading dropdown on Filament's screen,
+     then dereferences it unconditionally two lines later, so every visit to that
+     studio threw and the handlers below it never got wired. A guard is the fix;
+     this is the test that keeps the guard. */
+  const html = readFileSync('index.html', 'utf8');
+  const at = html.indexOf("const shadingSel = $('.shading-select', el);");
+  assert.ok(at > 0, 'the shading lookup must exist');
+  const after = html.slice(at, at + 320);
+  assert.match(after, /if \(shadingSel\) \{/, 'the null case is handled, not assumed away');
+  /* Inside the guard, never before it: the assignment must sit after the
+     opening brace of the if. */
+  const guardAt = after.indexOf('if (shadingSel) {');
+  const assignAt = after.indexOf('shadingSel.onchange');
+  assert.ok(assignAt > guardAt, 'the handler must be assigned inside the guard, not before it');
+});

@@ -151,31 +151,37 @@ test('fit to keys sizes the window to the last keyframe',()=>{
   assert.equal(empty.ctx.timelineConfig.endFrame,50,'an empty timeline still keeps a usable minimum');
 });
 
-test('the animation sheet exposes the range controls',()=>{
-  const body = slice('<div id="animation-sheet-body">','</aside>');
-  assert.ok(body.includes('id="anim-range-start"') && body.includes('id="anim-range-end"'));
-  assert.ok(body.includes('onclick="extendTimelineRange(50)"'),'a one-tap extend button exists on the phone');
-  assert.ok(body.includes('onclick="fitTimelineRangeToKeys()"'));
-  assert.ok(body.includes('id="anim-range-status"'));
-  assert.ok(body.includes('id="anim-loop-btn"'),'the loop toggle lives with the range controls');
-  assert.ok(body.includes('onclick="toggleTimelineLoop()"'));
-  assert.ok(!/id="anim-range-end"[^>]*max=/.test(body),'the end field has no artificial maximum');
+test('the range controls live on the timeline, not in the empty panel', () => {
+  /* The Animation Studio used to carry a copy of Start / End / Loop. It is an
+     empty shell now, so the range has one home: the timeline bar, which is
+     where it belongs and where it always was. */
+  const body = slice('<div id="animation-sheet-body">', '</aside>');
+  assert.ok(!body.includes('anim-range-start'), 'the panel carries no range fields');
+  assert.ok(!body.includes('anim-range-end'));
+  assert.ok(!body.includes('anim-loop-btn'), 'nor the loop toggle');
+
+  assert.ok(html.includes('id="tb-start-frame-input"'), 'the timeline bar owns the start field');
+  assert.ok(html.includes('id="tb-end-frame-input"'), 'and the end field');
+  assert.ok(html.includes('id="tb-current-frame-input"'));
+  assert.ok(html.includes('id="tb-fps-select"'));
+
+  /* The functions the removed controls used are still exported: a rebuilt
+     studio, a keyboard shortcut or a script can still drive the range. */
   assert.ok(html.includes('window.applyTimelineRange = applyTimelineRange'));
   assert.ok(html.includes('window.extendTimelineRange = extendTimelineRange'));
   assert.ok(html.includes('window.fitTimelineRangeToKeys = fitTimelineRangeToKeys'));
-  assert.ok(!html.includes('endFrame: 250,\n  fps: 30') || !/timelineConfig.endFrame\s*=\s*Math\.max\(1,\s*parseInt\(endEl\.value\)\s*\|\|\s*250\)/.test(html),
-    'the old fixed 250 fallback is gone');
+  /* `timelineConfig` still starts at 250 frames - that is the default length of
+     a new scene, not the old clamp. What must not come back is a range field
+     whose max attribute caps the end. */
+  assert.ok(!/id="tb-end-frame-input"[^>]*max=/.test(html), 'the end field has no artificial maximum');
 });
 
-test('the dope sheet lets a vertical drag scroll the sheet',()=>{
-  assert.ok(html.includes('#anim-dopesheet-wrap{width:100%;height:168px;background:#0b0d14;border:1px solid #262c40;border-radius:10px;overflow:hidden;position:relative;touch-action:pan-y}'),
-    'the graph keeps horizontal gestures but hands vertical pans to the sheet');
-  assert.ok(/\.anim-range-field\{/.test(html),'range fields have their own styling');
-  const sheetBody = slice('#animation-sheet-body {','.modifiers-sheet-head {');
-  assert.ok(sheetBody.includes('min-height: 0'),'the scroll container can shrink inside the flex sheet');
+test('the studio scroll container still behaves for the panel that replaces it', () => {
+  /* The rules that made the old sheet scrollable are about the sheet body, not
+     about the dope sheet, and they stay so the rebuilt studio inherits them. */
+  const sheetBody = slice('#animation-sheet-body {', '.modifiers-sheet-head {');
+  assert.ok(sheetBody.includes('min-height: 0'), 'the scroll container can shrink inside the flex sheet');
   assert.ok(sheetBody.includes('overscroll-behavior: contain'));
   assert.ok(sheetBody.includes('touch-action: pan-y'));
-  assert.ok(bridge.includes('pendingPointer'),'the graph waits for a direction before scrubbing');
-  assert.ok(bridge.includes('if (dx > dy * 1.2)'),'only a clearly horizontal drag starts a scrub');
-  assert.ok(!/pointerdown[\s\S]{0,400}scrubDope\(ev\);\n\s*\}\);/.test(bridge),'pointerdown no longer scrubs immediately');
+  assert.ok(html.includes('.anim-empty-state'), 'the empty state has its own styling');
 });

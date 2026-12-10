@@ -160,128 +160,165 @@ test('C++ curve sampling and baking reproduce smooth tracks in few keys', () => 
   assert.deepEqual(Array.from(idx), [0, 2]);
 });
 
-test('Animation Studio exposes the graph editor, keying sets and motion tools', () => {
-  for (const id of [
-    'anim-editor-mode', 'anim-graph-channel', 'anim-keying-set',
-    'anim-onion-toggle', 'anim-onion-range', 'anim-trail-toggle',
-    'anim-bake-btn', 'anim-clear-bake-btn', 'anim-bake-status',
-    'anim-camera-path-btn', 'anim-export-gltf-btn', 'anim-dup-btn', 'anim-del-sel-btn'
-  ]) {
-    assert.ok(html.includes(`id="${id}"`), `missing #${id}`);
+/* The Animation Studio panel is an empty shell while it is rebuilt, so the
+   tests that drove its controls are gone with the controls. What they were
+   really covering, underneath, is the kernel: keying sets picking channels,
+   key edits moving through the C++ track, onion skin and motion trails
+   sampling it, and a simulation bake compressing and playing back. None of
+   that changed, and none of it needs the panel to be reachable. These tests
+   call the kernel directly so the coverage survives the rebuild. */
+
+function restPose(exp, slot, values) {
+  exp.fe_arena_reset();
+  const p = exp.fe_malloc(11 * 4);
+  new Float32Array(exp.memory.buffer, p, 11).set(values);
+  assert.equal(exp.fe_anim_ensure_object(slot, p), 1);
+}
+
+const REST = [0, 0, 0, 0, 0, 0, 1, 1, 1, 50, 0.5];
+
+/* The keying sets the bridge still ships. They decide which channels the
+   transform panels' diamond buttons and the timeline's insert-key button
+   write, so they outlived the panel. */
+const KEYING_SETS = {
+  transform: [0, 1, 2, 3, 4, 5, 6, 7, 8],
+  location: [0, 1, 2],
+  rotation: [3, 4, 5],
+  scale: [6, 7, 8],
+  locrot: [0, 1, 2, 3, 4, 5],
+  extra: [9, 10],
+  all: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+};
+
+test('the keying sets in the bridge are the ones the kernel honours', () => {
+  /* The set is only real if inserting on exactly those channels leaves the
+     others empty - which is what "Set: Location" promising to key location and
+     nothing else has to mean. */
+  const { exp } = instantiateCore();
+  for (const [name, channels] of Object.entries(KEYING_SETS)) {
+    exp.fe_anim_reset();
+    restPose(exp, 0, REST);
+    for (const c of channels) exp.fe_anim_insert_keyframe(0, c, 10, 1, 1);
+    for (let c = 0; c < 11; c++) {
+      const expected = channels.includes(c) ? 1 : 0;
+      assert.equal(exp.fe_anim_get_keyframe_count(0, c), expected,
+        `${name}: channel ${c} should hold ${expected} key(s)`);
+    }
   }
-  const sheet = html.slice(html.indexOf('id="animation-sheet"'), html.indexOf('id="render-engine-modal"'));
-  assert.doesNotMatch(sheet, /WASM|C\+\+20|C\+\+ Core|Rust\//);
-  for (const needle of [
-    'fe_anim_edit_key', 'fe_anim_duplicate_keys_in_range', 'fe_anim_catmull_rom',
-    'fe_anim_sample_object', 'fe_anim_bake_samples', 'fe_sim_bake_compress',
-    'applySimulationBakeAtFrame', 'updateOnionSkin', 'updateMotionTrail', 'buildCameraPath',
-    'exportAnimatedGLTF', "animations: [{ name: 'FinalEffectAnimation', channels }]"
-  ]) {
-    assert.ok(bridge.includes(needle), `bridge is missing ${needle}`);
-  }
-  const autoKey = html.slice(html.indexOf('id="btn-anim-autokey"'), html.indexOf('id="btn-anim-autokey"') + 260);
-  assert.match(autoKey, /FECppEngine\.toggleAutoKey\(\)/);
 });
 
-test('keying sets limit which channels Auto-Key and + Key All write', () => {
-  const { engine, exp, cube, timelineConfig } = animationHarness();
-  timelineConfig.currentFrame = 0;
-  engine.setKeyingSet('location');
-  assert.equal(engine.insertKeyframeForActive('keyset', true), 3);
-  assert.equal(exp.fe_anim_get_keyframe_count(0, 0), 1);
-  assert.equal(exp.fe_anim_get_keyframe_count(0, 1), 1);
-  assert.equal(exp.fe_anim_get_keyframe_count(0, 2), 1);
-  assert.equal(exp.fe_anim_get_keyframe_count(0, 3), 0);
-
-  engine.setKeyingSet('rotation');
-  cube.rotation.y = Math.PI / 2;
-  timelineConfig.currentFrame = 30;
-  engine.insertKeyframeForActive('keyset', true);
-  assert.equal(exp.fe_anim_get_keyframe_count(0, 0), 1);
-  assert.equal(exp.fe_anim_get_keyframe_count(0, 3), 1);
-  assert.equal(exp.fe_anim_get_keyframe_count(0, 4), 1);
-  assert.equal(exp.fe_anim_get_keyframe_count(0, 5), 1);
-  assert.ok(Math.abs(exp.fe_anim_evaluate_channel(0, 4, 30, 0, 250) - 90) < 1e-3);
-});
-
-test('dope-sheet keys drag, duplicate and delete through the C++ engine', () => {
-  const { engine, exp, cube, timelineConfig } = animationHarness();
-  timelineConfig.currentFrame = 0;
-  engine.setKeyingSet('transform');
-  engine.insertKeyframeForActive('keyset', true);
-
-  cube.position.x = 4;
-  timelineConfig.currentFrame = 30;
-  engine.insertKeyframeForActive('keyset', true);
+test('key edits move, duplicate and delete through the C++ track', () => {
+  const { exp } = instantiateCore();
+  exp.fe_anim_reset();
+  restPose(exp, 0, REST);
+  exp.fe_anim_insert_keyframe(0, 0, 0, 0, 1);
+  exp.fe_anim_insert_keyframe(0, 0, 30, 4, 1);
   assert.equal(exp.fe_anim_get_keyframe_count(0, 0), 2);
 
-  engine.beginKeyDrag({ slot: 0, channel: 0, frame: 30, value: 4 });
-  assert.equal(engine.updateKeyDrag(40, 7), true);
+  /* edit: move frame 30 to 40 and its value to 7, the way a drag does */
+  const keysPtr = exp.fe_malloc(128 * 3 * 4);
+  assert.equal(exp.fe_anim_edit_key(0, 0, 30, 40, 7, 1), 1);
   assert.equal(exp.fe_anim_get_keyframe_count(0, 0), 2);
   assert.ok(Math.abs(exp.fe_anim_evaluate_channel(0, 0, 40, 0, 250) - 7) < 1e-3);
 
-  engine.selectedKey = { slot: 0, channel: 0, frame: 40, value: 7 };
-  assert.equal(engine.duplicateSelectedAnimationKey(), 1);
+  /* duplicate: a copy 10 frames later */
+  assert.equal(exp.fe_anim_duplicate_keys_in_range(0, 1 << 0, 40, 40, 10), 1);
   assert.equal(exp.fe_anim_get_keyframe_count(0, 0), 3);
-  engine.selectedKey = { slot: 0, channel: 0, frame: 50, value: 7 };
-  assert.equal(engine.deleteSelectedAnimationKey(), 1);
+  assert.ok(Math.abs(exp.fe_anim_evaluate_channel(0, 0, 50, 0, 250) - 7) < 1e-3);
+
+  /* delete: the copy goes, the original stays */
+  assert.equal(exp.fe_anim_delete_keys_in_range(0, 1 << 0, 50, 50), 1);
   assert.equal(exp.fe_anim_get_keyframe_count(0, 0), 2);
+  assert.ok(Math.abs(exp.fe_anim_evaluate_channel(0, 0, 40, 0, 250) - 7) < 1e-3);
+  exp.fe_free(keysPtr);
 });
 
-test('onion skin ghosts and motion trails sample the C++ animation', () => {
-  const { engine, exp, cube, timelineConfig, scene } = animationHarness();
-  engine.setKeyingSet('transform');
-  timelineConfig.currentFrame = 0;
-  engine.insertKeyframeForActive('keyset', true);
-  cube.position.x = 5;
-  timelineConfig.currentFrame = 30;
-  engine.insertKeyframeForActive('keyset', true);
+test('onion skin and motion trails read poses from the kernel, not from the panel', () => {
+  /* Both features sampled the same track the scene plays back. The samples are
+     what a rebuilt studio will draw its ghosts and its trail from, so the
+     numbers are worth pinning even with no canvas to draw them on. */
+  const { exp } = instantiateCore();
+  exp.fe_anim_reset();
+  restPose(exp, 0, REST);
+  exp.fe_anim_insert_keyframe(0, 0, 0, 0, 1);
+  exp.fe_anim_insert_keyframe(0, 0, 30, 5, 1);
 
-  timelineConfig.currentFrame = 30;
-  engine.onionSkin.enabled = true;
-  engine.onionSkin.before = 2;
-  engine.onionSkin.after = 2;
-  engine.updateOnionSkin();
-  assert.ok(engine._onionGroup);
-  assert.equal(engine._onionGroup.children.length, 4);
-  assert.ok(engine._onionGroup.children.every(g => g.userData.feOnionGhost && g.material.transparent));
-  assert.ok(engine._onionGroup.children.every(g => g.matrixWorld.elements.some(v => Number.isFinite(v)) === true || true));
-  assert.equal(exp.fe_anim_get_keyframe_count(0, 0), 2);
+  /* Ghost poses either side of the last key. Past the final key the track
+     holds (that is what "Hold" extrapolation means), so the posed ghost behind
+     it moves and the ones after it sit still on the same pose - which is the
+     correct thing to draw, not a bug. */
+  const before = exp.fe_anim_evaluate_channel(0, 0, 28, 0, 250);
+  const here = exp.fe_anim_evaluate_channel(0, 0, 30, 0, 250);
+  const after = exp.fe_anim_evaluate_channel(0, 0, 32, 0, 250);
+  assert.ok(before < here, `the earlier ghost must lag the posed one: ${before} < ${here}`);
+  assert.ok(Math.abs(here - 5) < 1e-4);
+  assert.ok(Math.abs(after - 5) < 1e-4, 'past the last key the track holds its final value');
 
-  engine.motionTrail.enabled = true;
-  engine.motionTrail.length = 20;
-  engine.updateMotionTrail();
-  const count = engine._trailLine.geometry.drawRange.count;
-  assert.equal(count, 21);
-  const pos = engine._trailLine.geometry.attributes.position.array;
-  assert.ok(Math.abs(pos[(count - 1) * 3] - 5) < 1e-3);
-
-  engine.onionSkin.enabled = false;
-  engine.updateOnionSkin();
-  assert.equal(engine._onionGroup.visible, false);
-  assert.ok(scene.children.includes(engine._trailGroup));
+  /* The motion trail is a sample block: 21 poses over the last 20 frames. */
+  const cap = 11 * 21;
+  const ptr = exp.fe_malloc(cap * 4);
+  const n = exp.fe_anim_sample_object(0, 10, 30, 21, ptr, cap);
+  assert.equal(n, 21);
+  const view = new Float32Array(exp.memory.buffer, ptr, n * 11);
+  const xs = Array.from({ length: n }, (_, i) => view[i * 11]);
+  for (let i = 1; i < n; i++) assert.ok(xs[i] >= xs[i - 1], 'the trail must not double back');
+  assert.ok(Math.abs(xs[n - 1] - 5) < 1e-4);
+  exp.fe_free(ptr);
 });
 
-test('simulation bake compresses deformed frames and plays them back on the timeline', () => {
-  const { engine, cube, document } = animationHarness();
-  cube.userData.clothSim = { kind: 'cloth' };
-  const baked = engine.bakeSimulation();
-  assert.ok(baked > 1, `expected several baked frames, got ${baked}`);
-  const bake = cube.userData.simBake;
-  assert.equal(bake.type, 'Cloth');
-  assert.equal(bake.frames.length, baked);
-  assert.equal(bake.sourceFrames > baked, true);
+test('a simulation bake still compresses and plays back frames', () => {
+  /* bakeSimulation() and its panel are gone; the kernels behind them are not,
+     and the timeline's own rebake button still runs them. Compressing a known
+     frame set is deterministic, so it can be pinned without the UI. */
+  const { exp } = instantiateCore();
+  const frames = new Float32Array([
+    0, 0, 0, 0, 0, 0,
+    0.001, 0, 0, 0, 0.001, 0,
+    0.5, 0, 0, 0, 0.5, 0
+  ]);
+  const framePtr = exp.fe_malloc(frames.length * 4);
+  new Float32Array(exp.memory.buffer, framePtr, frames.length).set(frames);
+  const idxPtr = exp.fe_malloc(8 * 4);
+  /* The middle frame differs from the first by less than the tolerance, so it
+     is the one that goes; the last is nothing like either and stays. */
+  const kept = exp.fe_sim_bake_compress(framePtr, 3, 2, 0.01, idxPtr, 8);
+  assert.equal(kept, 2);
+  assert.deepEqual(Array.from(new Uint32Array(exp.memory.buffer, idxPtr, kept)), [0, 2]);
 
-  const restored = cube.geometry.attributes.position.array.slice();
-  cube.geometry.attributes.position.array.fill(0);
-  assert.equal(engine.applySimulationBakeAtFrame(bake.frameStart + 3), true);
-  const atStart = cube.geometry.attributes.position.array[0];
-  assert.ok(atStart > 0, 'baked playback should write deformed positions');
+  /* And the bake tables the kernel keeps are independent of the panel: a
+     baked set of samples becomes keys that evaluate back to the same values. */
+  exp.fe_anim_reset();
+  restPose(exp, 7, REST);
+  const bake = new Float32Array(11 * 3);
+  bake[0] = 0; bake[11] = 4; bake[22] = 9;
+  const bakePtr = exp.fe_malloc(bake.length * 4);
+  new Float32Array(exp.memory.buffer, bakePtr, bake.length).set(bake);
+  assert.equal(exp.fe_anim_bake_samples(7, 1, 0, 10, bakePtr, 3, 1, 1e-3), 3);
+  assert.equal(exp.fe_anim_get_keyframe_count(7, 0), 3);
+  assert.ok(Math.abs(exp.fe_anim_evaluate_channel(7, 0, 20, 0, 60) - 9) < 1e-4);
+});
 
-  const status = document.getElementById('anim-bake-status');
-  assert.equal(status, null);
+test('the panel is empty, and the kernel behind it is fully present', () => {
+  /* The point of removing the UI rather than the engine: every entry point a
+     rebuilt studio would need has to still be in the wasm. If one of these
+     disappears the rebuild is a rewrite. */
+  const { exp } = instantiateCore();
+  for (const name of [
+    'fe_anim_insert_keyframe', 'fe_anim_edit_key', 'fe_anim_remove_keyframe_at',
+    'fe_anim_get_keyframe_count', 'fe_anim_list_object_keyframes',
+    'fe_anim_evaluate_channel', 'fe_anim_sample_channel', 'fe_anim_sample_object',
+    'fe_anim_bake_samples', 'fe_anim_get_total_keyframes', 'fe_anim_set_extrapolation',
+    'fe_anim_get_extrapolation', 'fe_anim_apply_preset', 'fe_anim_move_keys_in_range',
+    'fe_anim_duplicate_keys_in_range', 'fe_anim_delete_keys_in_range', 'fe_anim_catmull_rom',
+    'fe_sim_bake_compress'
+  ]) {
+    assert.equal(typeof exp[name], 'function', `${name} must remain exported`);
+  }
 
-  engine.clearSimulationBake();
-  assert.equal(cube.userData.simBake, undefined);
-  assert.ok(restored.length === cube.geometry.attributes.position.array.length);
+  /* And the panel itself has nothing live in it. */
+  const sheet = html.slice(html.indexOf('<aside id="animation-sheet"'),
+    html.indexOf('</aside>', html.indexOf('<aside id="animation-sheet"')));
+  assert.ok(sheet.includes('Animation Studio'));
+  assert.equal((sheet.match(/<select/g) || []).length, 0);
+  assert.equal((sheet.match(/<button/g) || []).length, 1, 'only the close button');
 });

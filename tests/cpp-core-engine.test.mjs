@@ -163,7 +163,11 @@ test('UI shell wires C++ Animation Studio, Render Engine, Edit Mode, GPU Tier, P
   const bridge = readFileSync(appPath('fe-cpp-engine.js'), 'utf8');
 
   assert.ok(html.includes('<script src="fe-cpp-engine.js"></script>'));
-  assert.ok(html.includes('id="anim-dopesheet-canvas"'));
+  /* The Animation Studio panel is an empty shell while it is rebuilt; its dope
+     sheet canvas is gone with the rest of its controls and is asserted absent
+     in animation-panel.test.mjs. What has to stay wired here is the rest of the
+     shell. */
+  assert.ok(html.includes('id="animation-sheet"'));
   assert.ok(html.includes('id="render-engine-modal"'));
   /* Sculpt Mode, Vertex Paint, Weight Paint and Texture Paint were offered but
      never finished; this build is Object Mode and Edit Mode only (see

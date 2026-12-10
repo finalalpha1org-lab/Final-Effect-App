@@ -421,10 +421,14 @@ test('the workspace export path is wired through our own writers', () => {
   assert.match(html, /W\.buildOBJ\(nodes/);
   assert.match(html, /W\.buildMTL\(/);
 
-  /* The animated path used the same cloning exporter; it must not come back. */
+  /* The animated path used the same cloning exporter; it must not come back.
+     It lives in exportGLTF() now - the button that was already there - rather
+     than in a second exporter of its own. */
   assert.equal(engineSource.includes('new T.GLTFExporter('), false);
-  assert.match(engineSource, /W\.buildGLTF\(nodes/);
-  assert.match(engineSource, /window\.workspaceExportNodes\(eng\)/);
+  assert.match(html, /W\.buildGLTF\(nodes/);
+  assert.match(html, /workspaceExportNodes\(eng\)/);
+  assert.match(html, /function buildAnimatedChannels\(eng\)/,
+    'the animated channels are sampled by the export that already existed');
 });
 
 test('the export module ships with the app and the offline build', () => {
