@@ -1393,7 +1393,10 @@ FE_EXPORT int32_t fe_sim_reconstruct_liquid_mesh(
   const float iso = clampf(iso_level, 0.08f, 1.5f);
   uint32_t vert_count = 0u;
   uint32_t idx_count  = 0u;
-  const uint32_t vert_cap = minf(max_vertices, kMaxMeshVerts);
+  /* An integer clamp. Through minf both arguments converted to float first, and
+     a vertex count above 2^24 is no longer exactly representable - the cap
+     would round either way. */
+  const uint32_t vert_cap = max_vertices < kMaxMeshVerts ? max_vertices : kMaxMeshVerts;
 
   auto node_xyz = [&](uint32_t id) -> Vec3 {
     const uint32_t x = id % wx;

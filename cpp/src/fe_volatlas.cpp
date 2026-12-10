@@ -242,7 +242,9 @@ FE_EXPORT int32_t fe_volatlas_frame_at(uint32_t frames, double fps, double secon
   const double rate = fps > 0.0 ? fps : 24.0;
   const double span = frames > 1 ? static_cast<double>(frames - 1) : 1.0;
   double phase = (seconds * rate * speed) / span;
-  if (!isfinitef(phase)) phase = 0.0;
+  /* phase is a double; isfinitef would narrow it first, and a phase above
+     FLT_MAX narrows to infinity - the opposite of what this guard wants. */
+  if (!isfinite_d(phase)) phase = 0.0;
   const double wrap = phase - 2.0 * fe::hardware_trunc(phase / 2.0); /* fmod(phase, 2) */
   const double wave = fe::hardware_fabs(wrap - 1.0);            /* 1 -> 0 -> 1 */
   const double pos = (1.0 - wave) * span;
