@@ -1337,3 +1337,30 @@ meant not to carry.
   `cursor3d` the app really has — without it the pivot test could not tell the
   modes apart.
 - 686 tests pass.
+
+### Local fix: the preview server sent the page uncompressed
+
+The preview server wrote every byte of every file, so a phone opening the app
+downloaded about 2.3 MB before the first frame: a 660 KB `index.html`,
+twenty-eight scripts, and a 500 KB kernel. That is the whole reason a preview
+felt like it "did not work" on a mobile connection — nothing was broken, the
+bytes were simply never compressed.
+
+Text and wasm now go through `gzip` when the browser says it accepts it, and
+only those types: a `.png` or the binary volume library gains nothing and must
+arrive byte-for-byte. Responses carry `Vary: Accept-Encoding` so a cache cannot
+hand a gzipped body to a client that never asked.
+
+Measured through the running server:
+
+| file | raw | gzip |
+| --- | --- | --- |
+| `index.html` | 535 KB | 124 KB |
+| `vendor/three/three.min.js` | 589 KB | 146 KB |
+| `fe_core_engine.wasm` | 499 KB | 190 KB |
+| whole page | 2.31 MB | 0.66 MB |
+
+Three tests in `tests/preview-staleness.test.mjs` hold it: a client that asks
+gets gzip and a body under half the size, a client that asks for `br` alone
+still gets the whole page, and an already-compressed asset is never re-encoded.
+689 tests pass.
