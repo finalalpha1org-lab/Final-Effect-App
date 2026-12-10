@@ -30,6 +30,18 @@ All heavy numerical, animation, rendering, sculpting, and performance systems li
   (per-face material indices, per-edge flags, object frames). Vertex groups are
   a real data layer: the modifiers read one weight per vertex the way their own
   Blender source does.
+- **Animation Studio — being rebuilt**: the panel is deliberately empty. Its dope sheet,
+  curve graph editor, keying sets, simulation bake, onion skin, motion trails, camera
+  path, motion clips and timeline range strip were all removed in one pass rather than
+  left half-alive, and `LOCAL-PATCHES.md` records what left with them. Three things did
+  not live in the panel and did not go with it: **keying** (the transform panels'
+  diamond buttons and the timeline's insert-key button), **the timeline** (transport,
+  scrubbing, ruler, start/end frames, fps), and **animated glTF export** — that was the
+  panel's own button, and since `exportGLTF()` wrote geometry only, the channels are
+  sampled inside it now, into the two Export buttons that were already there. A scene
+  with no keys exports exactly the bytes it did before. The C++ keyframe kernels
+  (`fe_anim_*`, `fe_sim_bake_*`) are untouched, so the rebuilt studio can call them
+  again without a kernel change.
 - **Thin HTML/JS Presentation Layer (`index.html`, `fe-cpp-engine.js`, `edit-mode.js`)**:
   - The Landscaping Studio was removed in a previous build and its home card is locked. Its C++ kernels (terrain, ocean, flora, climate, LoD, impostors, surface) and its JavaScript page are gone from the tree rather than left unreachable; the studio is being rebuilt from zero.
   - Responsive Portrait & Landscape touch UI, installable offline-capable **PWA (`manifest.webmanifest`, `sw.js`)**, and **Capacitor (`capacitor.config.json`)** configuration for native Android/iOS packaging.
@@ -73,19 +85,20 @@ stopped being compressed.
 ## A second render engine: Filament
 
 Our render engine is three.js, and it stays that engine: it draws the
-workspace, the modifiers and the materials exactly as before. Alongside it,
-selectable from the home screen, is **Filament Studio** — Google's physically
+workspace, the modifiers and the materials exactly as before. Alongside it, in
+the **Render Engine panel's own dropdown**, is **Filament** — Google's physically
 based renderer
-([Filament](https://github.com/google/filament), Apache-2.0) on its own canvas,
-the way Blender offers Cycles and EEVEE as different engines over the same
-scene rather than one engine with a switch buried in it.
+([Filament](https://github.com/google/filament), Apache-2.0) on its own canvas.
+That is the Blender arrangement: FE Cycles, FE Eevee and Filament are three
+entries in one list, picked where engines are picked, rather than a studio of
+its own on the home screen.
 
-The separation is enforced, not merely intended: `render-filament.js` is
-registered as its own studio, never mentions `FE.engines.core`, and a test
-fails if it does. It is not in the workspace bundle and has no `<script>` tag,
-so the 3.5 MB runtime is fetched only when someone opens that studio. If the
-download fails, the studio says so and nothing else changes — the workspace
-never depended on it.
+The separation is enforced, not merely intended: `render-filament.js` never
+mentions `FE.engines.core`, and a test fails if it does. It is not in the
+workspace bundle and has no `<script>` tag, so the 3.5 MB runtime is fetched
+only when Filament is actually chosen. If the download fails — or the build is
+the offline one, which cannot fetch anything — the panel says so and the other
+two engines still render. The workspace never depended on it.
 
 **What is not claimed:** Filament needs a real WebGL2 context (`Engine.create()`
 calls `getContext`), so it cannot be exercised headless in CI. The tests assert
@@ -112,7 +125,7 @@ npm run preview
 node scripts/dev-watch-cpp.mjs
 ```
 
-The suite is 680 tests. `node scripts/build.mjs` validates the wasm against its
+The suite is 682 tests. `node scripts/build.mjs` validates the wasm against its
 ABI and prints the export count it found, so a mismatch is visible in the build
 log rather than only in a test.
 
