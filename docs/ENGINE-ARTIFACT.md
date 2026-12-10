@@ -32,8 +32,17 @@ is the contract below.
 | `edit-mode` | `fe_edit_upload`, `fe_edit_build_render`, `fe_edit_pick`, `fe_edit_quad_pairs_ptr`, `fe_edit_quad_pair_count`, `fe_edit_set_pick_tolerance`, `fe_edit_set_faces`, `fe_edit_face_count`, `fe_edit_tri_tag_ptr`, `fe_edit_tri_tag_count` |
 | `faces` | `fe_poly_begin`, `fe_poly_build`, `fe_poly_face_count`, `fe_poly_face_start_ptr`, `fe_poly_face_ring_ptr`, `fe_poly_edge_ptr`, `fe_poly_kind_counts_ptr`, `fe_poly_weld_rep_ptr` |
 
-The shipped build is `1925556` bytes, ABI v1, **374 exports**; every group above
+The shipped build is `508838` bytes, ABI v1, **374 exports**; every group above
 is satisfied, so `artifact.complete` is `true` and all eight benchmark rows pass.
+
+It is compiled with `-g0`. Zig's clang emits DWARF unless told not to, and that
+put 1.4 MB of debug sections in this file - sections the browser cannot use, and
+`.debug_line` in particular records the absolute path of the compiler's own
+include directory. That made the artifact differ between any two machines
+building identical sources, so the CI check that rebuilds it and runs
+`git diff --exit-code` could only pass on the machine that produced the
+committed file. Without debug info the artifact is roughly a quarter of its
+former size and byte-identical when rebuilt from a different checkout directory.
 
 Twenty-two of the exports are world-space baking, the volume atlas and the ZIP
 CRC (`cpp/src/fe_export.cpp`, `cpp/src/fe_volatlas.cpp`): the exporters and the
@@ -126,7 +135,7 @@ the missing exports and the **Repair Engine** button:
 re-runs the benchmark in place.
 
 If the banner survives a repair, the deployed file is old - redeploy the build
-that passes `Validated fe_core_engine.wasm (1925556 bytes, ABI v1, 374 exports)`.
+that passes `Validated fe_core_engine.wasm (508838 bytes, ABI v1, 374 exports)`.
 
 ## Rebuilding while the studio runs
 

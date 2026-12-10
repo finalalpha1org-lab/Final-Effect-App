@@ -155,6 +155,20 @@ test('CMake is configured to build on Windows, macOS and Linux with warnings as 
   assert.match(workflow, /FE_WARNINGS_AS_ERRORS=ON/);
 });
 
+test('the artifact is built without debug info, so it is reproducible', () => {
+  /* Zig's clang emits DWARF by default. `.debug_line` records the absolute path
+     of the compiler's own include directory, so a build on any other machine
+     differs from the committed file even from identical sources - which is
+     indistinguishable from a stale artifact to `git diff --exit-code`, and costs
+     ~1.4 MB of the shipped download for sections the browser cannot use. */
+  const script = readFileSync('scripts/build-cpp-wasm.mjs', 'utf8');
+  assert.match(script, /'-g0'/, 'the artifact build must pass -g0');
+  const wasm = readFileSync('wasm/fe_core_engine.wasm');
+  for (const section of ['.debug_info', '.debug_line', '.debug_str']) {
+    assert.ok(!wasm.includes(Buffer.from(section)), `the shipped artifact carries ${section}`);
+  }
+});
+
 test('the wasm job pins the compiler that produced the committed artifact', () => {
   /* The job rebuilds the artifact and then requires `git diff --exit-code` on
      it. That only means "the artifact is current" if the rebuild is done by the

@@ -333,9 +333,22 @@ const zig = findZigCompiler();
 const OBJ_DIR = '.cache/cpp-obj';
 const LINK_FLAGS_FILE = join(OBJ_DIR, 'link-flags.txt');
 
+/* `-g0` is not a size tweak, it is what makes the artifact reproducible.
+ *
+ * Zig's clang emits DWARF by default, so the build carried 1.4 MB of debug
+ * sections in a 1.9 MB file - sections that ship to the browser and that no
+ * part of the page can use. Worse, `.debug_line` records the paths of the
+ * headers it compiled, including the absolute path of the compiler's own
+ * include directory, so the same sources compiled on a different machine
+ * produced a different artifact. The CI staleness check - rebuild, then
+ * `git diff --exit-code` - could therefore never pass anywhere but the machine
+ * that made the committed file, and reported it as a stale artifact.
+ *
+ * Verified: with `-g0` the artifact is 508 838 bytes and byte-identical when
+ * rebuilt from a different checkout directory. */
 function compilerArgs() {
   return ['-std=c++20', '-O3', '-fno-builtin', '-target', 'wasm32-freestanding',
-    '-nostdlib', '-fno-exceptions', '-fno-rtti'];
+    '-nostdlib', '-fno-exceptions', '-fno-rtti', '-g0'];
 }
 
 /* Every header in the tree is a dependency of every object: the include graph
@@ -389,6 +402,9 @@ function compileObjects(zig, { force = false } = {}) {
 function linkArgs(objects, exports) {
   return [
     '-target', 'wasm32-freestanding',
+    /* No `-g0` here: this step links objects and claims no debug info of its
+       own, but Zig's driver adds DWARF at link time unless told not to. */
+    '-g0',
     '-nostdlib',
     ...exports,
     ...objects,
@@ -398,7 +414,7 @@ function linkArgs(objects, exports) {
 
 function compileAll(zig, exports) {
   execFileSync(zig.cmd, [...zig.args, 'c++', '-std=c++20', '-O3', '-fno-builtin',
-    '-target', 'wasm32-freestanding', '-nostdlib', '-fno-exceptions', '-fno-rtti',
+    '-target', 'wasm32-freestanding', '-nostdlib', '-fno-exceptions', '-fno-rtti', '-g0',
     ...exports, ...CPP_SOURCES, '-o', 'wasm/fe_core_engine.wasm'], { stdio: 'inherit' });
 }
 
