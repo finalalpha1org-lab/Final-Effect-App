@@ -1572,3 +1572,64 @@ present inside `filament-bundle.js`, and the wasm decodes **byte-identical** to
 `vendor/filament/filament.wasm` (3,562,806 bytes, compared in a test).
 
 704 tests pass.
+
+## Filament drew nothing because the View had no viewport
+
+The engine booted, the glTF loader returned entities, and the canvas stayed
+blank. Not the loader: a Filament `View` has no viewport until one is assigned,
+and an unset viewport is `0x0`, so every frame was rendered into an empty
+rectangle. `setViewport` was only ever called inside `resize()`, which runs on a
+window resize - so the first paint, and every paint after it until the phone was
+rotated, went nowhere.
+
+`init()` now sizes the drawing buffer from the laid-out canvas at the device
+pixel ratio, sets the viewport, and rebuilds the projection for the real aspect
+ratio, all before `loop()` starts. The official web example does the same thing
+in its constructor.
+
+Three related defects on that path:
+
+- `loadResources` is asynchronous and takes an `onDone`. It was called and the
+  return value dropped, so the promise resolved before a texture had been
+  decoded. Awaited now, with an 8s cap for a glTF that carries no textures.
+- `SwapChain` has no methods at all in the JS bindings - not even `resize`. Its
+  surface is the canvas it was created from, so the canvas is what gets sized;
+  `swapChain.resize?.(...)` was dead code.
+- A boot reported "Starting Filament..." and then either a count or a failure.
+  It now reports the step it reached, so the next failure names itself.
+
+## The picture got worse while manipulating
+
+Temporal AA. `blend` is the fraction of the new frame per frame, so the resting
+`0.12` makes every frame 88% the previous one. That is right for a still scene
+and wrong during a drag: the image trails its own position by several frames,
+which reads as the picture losing detail the moment a finger touches it.
+
+The pass takes a per-frame interactive flag now and drops its accumulation to
+`0.5` while a gesture is in progress; it still runs, so edges are still sampled
+at the jittered positions.
+
+The performance governor had the matching bug: it fed every frame to the kernel,
+including the ones a drag produced, so a gesture looked like a slow device and
+the resolution stepped down mid-drag. It ignores those frames now.
+
+Both read `window.FEInputBusy`. The first attempt read `isGizmoDragging` and
+`isTransformSliderInteracting` by name from another module - they are declared
+inside `index.html`'s closure, so that evaluates to `undefined` and the guard
+never fires. Same shape as the `needsSelection` bug below: a flag that looks
+wired and is not.
+
+## Flags that no one read
+
+`needsSelection` was declared on ~20 Edit Mode tools and read nowhere. Pressing
+one with nothing selected ran a kernel call that returned 0, pushed no undo
+entry, and said nothing - indistinguishable from a broken button, which is what
+"some of the tools do not work" was. `runTool()` checks it before touching the
+kernel and names the tool in the toast.
+
+## Annotate
+
+`pick3DAnnotationPoint` read `eng?.renderer?.domElement`; the engine exposes its
+renderer as `r`. The lookup returned `undefined` on the function's second line,
+so every stroke was discarded silently. The rest of the pipeline - the pointer
+capture, the `CatmullRomCurve3`, the `TubeGeometry` mesh - was intact.
