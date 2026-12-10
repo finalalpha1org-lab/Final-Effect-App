@@ -3292,6 +3292,15 @@ FE_EXPORT uint32_t fe_edit_mark_seam(uint32_t on) {
 FE_EXPORT uint32_t fe_edit_sharp_count(void) { return g_sharp.n; }
 FE_EXPORT uint32_t fe_edit_seam_count(void) { return g_seams.n; }
 
+/* The two endpoint arrays of the tagged edges, so the shell can carry them out
+   of the edit session and onto the object (userData.feSharpEdges) where a
+   modifier session can read them. The pairs are already stored as (a,b) with
+   a < b by pairSet, but a consumer should not have to know that. */
+FE_EXPORT const uint32_t* fe_edit_sharp_a_ptr(void) { return g_sharp.a; }
+FE_EXPORT const uint32_t* fe_edit_sharp_b_ptr(void) { return g_sharp.b; }
+FE_EXPORT const uint32_t* fe_edit_seam_a_ptr(void) { return g_seams.a; }
+FE_EXPORT const uint32_t* fe_edit_seam_b_ptr(void) { return g_seams.b; }
+
 FE_EXPORT uint32_t fe_edit_recalc_normals(uint32_t outside) {
   /* Make winding consistent across every connected component, then flip a
      component if its signed volume points inwards. */

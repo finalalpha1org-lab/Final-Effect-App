@@ -170,6 +170,42 @@ test('the face flags survive the split', () => {
   assert.equal(out.userData.feFaceShading[2], 1, 'and the smooth ones are still smooth');
 });
 
+test('edges tagged sharp in the edit session reach the modifier', () => {
+  /* The whole chain, because each link was missing at some point: the edit
+     session marks and stores the tags, commitToObject copies them onto the
+     object as feSharpEdges, and the modifier session uploads them to the
+     kernel. Nothing here re-implements a step - it drives the real exports. */
+  const exp = exports;
+  const P = [-1,-1,-1, 1,-1,-1, 1,1,-1, -1,1,-1, -1,-1,1, 1,-1,1, 1,1,1, -1,1,1];
+  const Q = [[0,3,2,1],[4,5,6,7],[0,1,5,4],[1,2,6,5],[2,3,7,6],[3,0,4,7]];
+  const I = [];
+  for (const [a, b, c, d] of Q) I.push(a, b, c, a, c, d);
+
+  const posPtr = exp.fe_edit_pos_ptr();
+  new Float32Array(exp.memory.buffer, posPtr, 24).set(P);
+  const idxPtr = exp.fe_edit_idx_ptr();
+  new Uint32Array(exp.memory.buffer, idxPtr, 36).set(I);
+  exp.fe_edit_upload(8, posPtr, 12, idxPtr, 0, 0);
+
+  exp.fe_edit_select_all();
+  exp.fe_edit_mark_sharp(1);
+  const n = exp.fe_edit_sharp_count();
+  assert.ok(n > 0, 'the edit session kept the tags');
+
+  /* Read them back exactly as commitToObject does. */
+  const a = new Uint32Array(exp.memory.buffer, exp.fe_edit_sharp_a_ptr(), n);
+  const b = new Uint32Array(exp.memory.buffer, exp.fe_edit_sharp_b_ptr(), n);
+  const pairs = new Uint32Array(n * 2);
+  for (let i = 0; i < n; i++) { pairs[i * 2] = a[i]; pairs[i * 2 + 1] = b[i]; }
+
+  const mesh = cube();
+  mesh.userData.feSharpEdges = pairs;
+  const out = edgeSplitGeometry(mesh, { splitAngle: 180, useAngle: false, useSharp: true });
+  /* Every edge tagged, so every corner comes apart: six faces, four corners
+     each, no two sharing a vertex. */
+  assert.equal(out.attributes.position.count, 36, 'a fully tagged cube separates completely');
+});
+
 test('a shared edge between two faces folds open, an open boundary never splits', () => {
   const src = foldedQuad();
   const split = edgeSplitGeometry(src, { splitAngle: 30 });

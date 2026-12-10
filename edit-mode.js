@@ -661,6 +661,27 @@
     }
     if (flags) geometry.userData.feFaceShading = flags;
 
+    /* The tagged sharp edges, carried out of the session the same way - in
+       vertex indices of this cage, which is what a modifier session indexes
+       too. Without this a modifier sees no tags at all: Edge Split's Sharp
+       Edges toggle reads exactly this array. Seams ride along as well, because
+       the tag is set here and there is no second place to keep it. */
+    const pairArray = (aName, bName, countName) => {
+      if (typeof exp[aName] !== 'function' || typeof exp[bName] !== 'function') return null;
+      const n = typeof exp[countName] === 'function' ? exp[countName]() : 0;
+      if (!n) return null;
+      const a = u32(exp[aName](), n), b = u32(exp[bName](), n);
+      const pairs = new Uint32Array(n * 2);
+      for (let i = 0; i < n; i++) { pairs[i * 2] = a[i]; pairs[i * 2 + 1] = b[i]; }
+      return pairs;
+    };
+    const sharpPairs = pairArray('fe_edit_sharp_a_ptr', 'fe_edit_sharp_b_ptr', 'fe_edit_sharp_count');
+    const seamPairs = pairArray('fe_edit_seam_a_ptr', 'fe_edit_seam_b_ptr', 'fe_edit_seam_count');
+    const nextData = { ...(geometry.userData || {}) };
+    if (sharpPairs) nextData.feSharpEdges = sharpPairs; else delete nextData.feSharpEdges;
+    if (seamPairs) nextData.feSeamEdges = seamPairs; else delete nextData.feSeamEdges;
+    geometry.userData = nextData;
+
     /* The rings and the pairing are written onto the cage first: the display
        mesh below takes a translated copy of them, and the next session uploads
        this cage instead of re-deriving faces from the shape it finds. */
