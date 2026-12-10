@@ -14,19 +14,7 @@
     EXTRA_A: 9, EXTRA_B: 10, COUNT: 11
   };
 
-  const CHANNEL_LABELS = [
-    'Location X', 'Location Y', 'Location Z',
-    'Rotation X°', 'Rotation Y°', 'Rotation Z°',
-    'Scale X', 'Scale Y', 'Scale Z',
-    'Lens FOV / Intensity', 'Roughness'
-  ];
 
-  const CHANNEL_COLORS = [
-    '#ef4444', '#22c55e', '#3b82f6',
-    '#f97316', '#84cc16', '#06b6d4',
-    '#ec4899', '#a855f7', '#6366f1',
-    '#fbbf24', '#94a3b8'
-  ];
 
   const RAD2DEG = 180 / Math.PI;
   const DEG2RAD = Math.PI / 180;
@@ -717,29 +705,6 @@
       window.FE?.toast?.(`Cleared animation keys for ${window.getActiveObjectDisplayName?.() || objId}`);
     },
 
-    applyMotionPreset(presetId) {
-      if (!this.ready) return;
-      const objId = window.FE?.getActiveObjectId?.() || 'cube';
-      const obj = this.resolveObjectById(objId);
-      if (!obj) return;
-      const slot = this.getSlotForObjectId(objId);
-      const startF = Number(window.timelineConfig?.startFrame || 0);
-      const endF = Math.max(startF + 10, Number(window.timelineConfig?.endFrame || 250));
-      const ampEl = document.getElementById('anim-preset-amp');
-      const amp = ampEl ? Math.max(0.1, Number(ampEl.value) || 1.0) : 1.0;
-
-      this.exports.fe_arena_reset();
-      const ch = this.readObjectChannels11(objId);
-      const baseBuf = this.allocF32(11);
-      baseBuf.view.set(ch);
-      this.exports.fe_anim_apply_preset(slot, presetId, startF, endF, amp, baseBuf.ptr);
-
-      this.evaluateSceneAtFrame(Number(window.timelineConfig?.currentFrame || 0));
-      refreshAnimationStudioUI();
-      if (typeof window.renderTimelineRulerCanvas === 'function') window.renderTimelineRulerCanvas();
-      const presetNames = ['Turntable 360°', 'Float Hover', 'Squash & Bounce', 'Pendulum', 'Camera Orbit', 'Pulse Scale'];
-      window.FE?.toast?.(`Applied motion preset: ${presetNames[presetId] || 'Motion'}`);
-    },
 
     evaluateSceneAtFrame(frame) {
       if (!this.ready || this.exports.fe_anim_get_total_keyframes() === 0) return false;
@@ -1210,6 +1175,109 @@
       return this.startStillRender();
     },
 
+    /* ---- Filament, the second engine, inside the Render Engine panel ------
+       Filament is offered where Cycles and Eevee are offered because that is
+       where a user goes to pick an engine - the Blender arrangement, not a
+       studio on the home screen. It stays a separate engine underneath: its own
+       runtime, its own canvas, its own scene. This method starts it, feeds it
+       the workspace's meshes, and returns; it never touches this.renderState's
+       trace buffers and the path tracer never touches its canvas.
+
+       The 3.5 MB runtime is fetched on first use and not before, and it is not
+       in the portable build - both decisions belong to the engine, not to this
+       panel, and are unchanged by being reachable from here. */
+    async renderFilamentPreview() {
+      const statusEl = document.getElementById('render-progress-text');
+      const barEl = document.getElementById('render-progress-fill');
+      const canvas = document.getElementById('render-filament-canvas');
+      const traceCanvas = document.getElementById('render-preview-canvas');
+      const say = (msg) => { if (statusEl) statusEl.textContent = msg; };
+
+      const engine = window.FEFilamentEngine;
+      if (!engine) {
+        say('Filament is not loaded in this build: render-filament.js is missing. Reinstall the app.');
+        window.FE?.toast?.('Filament is not available in this build');
+        return 0;
+      }
+      /* The portable build has no network. Saying so is better than a download
+         that hangs on a file:// page. */
+      if (!engine.available()) {
+        say('Filament downloads its runtime on first use, and this offline build has no network. FE Cycles and FE Eevee still work here.');
+        window.FE?.toast?.('Filament is not available offline');
+        return 0;
+      }
+      if (!canvas) return 0;
+
+      if (traceCanvas) traceCanvas.hidden = true;
+      canvas.hidden = false;
+      if (barEl) barEl.style.width = '0%';
+      say('Starting Filament…');
+
+      try {
+        /* Mount once and reuse. Re-mounting on every dropdown change would
+           rebuild Filament's engine object each time - seconds of work, and a
+           new WebGL context per visit. */
+        if (!this._filamentMount) {
+          this.teardownFilamentPreview();
+          this._filamentMount = engine.mount({ canvas, viewport: canvas.parentElement });
+          this._filamentMountResize = () => {
+            const w = canvas.clientWidth || canvas.width;
+            const h = canvas.clientHeight || canvas.height;
+            if (w && h) this._filamentMount?.resize(w, h);
+          };
+          window.addEventListener('resize', this._filamentMountResize);
+        }
+        const mount = this._filamentMount;
+        /* The mount itself reports progress through its status callback; until
+           it has one, a still-image engine is honest about being a still. */
+        const bytes = this.buildWorkspaceGLBForFilament();
+        if (bytes) {
+          say('Uploading the workspace to Filament…');
+          const result = await mount.loadGltf(bytes, 'workspace.glb');
+          say(`Filament · ${result.entities} drawable${result.entities === 1 ? '' : 's'} · ${canvas.width}×${canvas.height}`);
+          window.FE?.toast?.(`Filament: ${result.entities} drawable${result.entities === 1 ? '' : 's'}`);
+          if (result.missing && result.missing.length) {
+            window.FE?.toast?.(`${result.missing.length} external file(s) not available to Filament`);
+          }
+        } else {
+          say('Filament · nothing in the workspace to show yet');
+        }
+        if (barEl) barEl.style.width = '100%';
+        window.FERenderPreview?.reset?.('Filament');
+        window.FERenderPreview?.progress?.(100);
+        window.FERenderPreview?.done?.(undefined, 0);
+        return 1;
+      } catch (err) {
+        console.error('[Filament]', err);
+        say('Filament failed: ' + (err.message || err));
+        window.FE?.toast?.('Filament failed: ' + (err.message || err));
+        return 0;
+      }
+    },
+
+    /* The workspace as a single GLB, so Filament gets the same scene the other
+       two engines render. Returns null when there is nothing to send, which is
+       a normal state on a fresh page - not an error. */
+    buildWorkspaceGLBForFilament() {
+      const eng = window.FE?.engines?.core;
+      const W = window.FEWorkspaceExport;
+      if (!eng?.sc || !W?.buildGLB) return null;
+      const { nodes } = window.workspaceExportNodes?.(eng) || {};
+      if (!nodes || !nodes.length) return null;
+      return W.buildGLB(nodes, { sceneName: '3D Workspace' });
+    },
+
+    teardownFilamentPreview() {
+      if (this._filamentMountResize) {
+        window.removeEventListener('resize', this._filamentMountResize);
+        this._filamentMountResize = null;
+      }
+      if (this._filamentMount) {
+        try { this._filamentMount.unmount(); } catch { /* already gone */ }
+        this._filamentMount = null;
+      }
+    },
+
     setPreviewWindow(on) {
       const preview = window.FERenderPreview;
       if (!preview) return false;
@@ -1224,6 +1292,18 @@
       const canvas = document.getElementById('render-preview-canvas');
       if (!canvas) return;
       syncRenderControlsFromUI();
+
+      /* Filament is a second engine, not a second code path through this one.
+         It draws on its own canvas with its own WebGL2 context and its own
+         scene; nothing above this line touches its framebuffer, and nothing it
+         does can reach the path tracer's buffers. Kept as an early return so
+         the two engines never share state - the same shape as the Eevee branch
+         below, for the same reason. */
+      if (this.renderState.engine === 'filament') {
+        await this.renderFilamentPreview();
+        return;
+      }
+      this.teardownFilamentPreview();
 
       const { width, height } = this.computeRenderDimensions();
       canvas.width = width;
@@ -1914,8 +1994,9 @@
 
 
   /* -----------------------------------------------------------------------
-   * Animation Studio: curve/dope editing, keying sets, simulation bake,
-   * onion skin, motion trails, camera paths and glTF animation export.
+   * Keying sets: which channels Auto-Key and the per-group key buttons write.
+   * The Animation Studio panel is empty while it is rebuilt (see the note
+   * below), but keying itself still runs, so the sets stay.
    * --------------------------------------------------------------------- */
   const KEYING_SETS = {
     transform: { label: 'Keying Set: Full Transform', channels: [0, 1, 2, 3, 4, 5, 6, 7, 8] },
@@ -1927,36 +2008,14 @@
     extra: { label: 'Keying Set: Lens / Light', channels: [9, 10] }
   };
 
-  const INTERP_LABELS = ['Bezier Smooth', 'Linear', 'Step', 'Ease In', 'Ease Out', 'Bounce'];
-  const EXTRAP_LABELS = ['Hold', 'Loop Cycle', 'Ping-Pong'];
 
   function keyingSetChannels(id) {
     return (KEYING_SETS[id] || KEYING_SETS.transform).channels.slice();
   }
 
-  function animationCanvasMetrics(w, h, startF, endF) {
-    const padL = 88, padR = 14, padT = 22, padB = 12;
-    const plotW = Math.max(40, w - padL - padR);
-    const plotH = Math.max(40, h - padT - padB);
-    const span = Math.max(1e-6, endF - startF);
-    return {
-      padL, padR, padT, padB, plotW, plotH,
-      frameToX: f => padL + ((f - startF) / span) * plotW,
-      xToFrame: x => startF + ((x - padL) / plotW) * span
-    };
-  }
 
-  function readAllKeys(slot, channel) {
-    if (!FECppEngine.ready) return [];
-    FECppEngine.exports.fe_arena_reset();
-    const buf = FECppEngine.allocF32(128 * 3);
-    const n = FECppEngine.exports.fe_anim_list_object_keyframes(slot, channel, buf.ptr, 128);
-    const out = [];
-    for (let i = 0; i < n; i++) {
-      out.push({ frame: buf.view[i * 3], value: buf.view[i * 3 + 1], interp: buf.view[i * 3 + 2] });
-    }
-    return out;
-  }
+
+
 
   function sceneTimeConfig() {
     const cfg = window.timelineConfig || {};
@@ -1967,10 +2026,39 @@
     return { startF, endF, curF, fps };
   }
 
+  /* ------------------------------------------------------------------------
+     ANIMATION STUDIO — EMPTY SHELL, DELIBERATELY
+
+     Everything the panel carried has been removed: the dope sheet, the curve
+     graph editor, keying sets, the curve and track-mode dropdowns, the
+     simulation bake controls, onion skin, motion trails, camera path, the
+     motion clips bar and the timeline range strip. The panel keeps its frame,
+     its header and its grab handle and nothing else. Nothing is left
+     half-live: a control that silently does nothing is worse than no control.
+
+     Three things deliberately did NOT go with it, and none of them lived in
+     the panel:
+
+       1. Keying. The diamond buttons in the Move / Rotate / Scale panels and
+          the timeline bar's insert-key button still write keyframes.
+       2. The timeline. Playback, scrubbing, the ruler, start/end and fps.
+       3. Animated glTF export. It used to be this panel's button; it now
+          samples the same channels inside `exportGLTF()` - the export that was
+          already there - so a keyed scene still leaves the app with its
+          animation.
+
+     What leaves with the panel: onion skin, motion trail, camera path,
+     simulation bake, motion clips, keying sets and track extrapolation have no
+     other control anywhere in the app. Their kernel entry points are still in
+     the wasm, so the rebuilt studio can call them again - nothing in the UI
+     reaches them today.
+     ------------------------------------------------------------------------ */
+
+  /* State the panel owned, kept because code outside this section still reads
+     it: the diamond-button refresh looks at keyingSet, and the project
+     save/load path walks selectedKey and the onion/trail groups. */
   Object.assign(FECppEngine, {
     keyingSet: 'transform',
-    editorMode: 'dope',
-    graphChannel: 0,
     selectedKey: null,
     onionSkin: { enabled: false, before: 2, after: 2 },
     motionTrail: { enabled: false, length: 30 },
@@ -1978,1055 +2066,33 @@
     _trailGroup: null,
     _trailLine: null,
 
-    toggleAutoKey() {
-      this.autoKey = !this.autoKey;
-      refreshAnimationStudioUI();
-      window.FE?.toast?.(this.autoKey ? 'Auto-Key enabled — transform edits are keyed' : 'Auto-Key disabled');
-    },
+    /* No controls to keep in step while the panel is empty. This stays a real
+       method because keying calls it from nine places outside this section and
+       a missing function there throws in the middle of an insert. */
+    refreshPanel() {},
 
-    setKeyingSet(id) {
-      this.keyingSet = KEYING_SETS[id] ? id : 'transform';
-      refreshAnimationStudioUI();
-      window.FE?.toast?.((KEYING_SETS[this.keyingSet]).label.replace('Keying Set: ', 'Keying set → '));
-    },
-
-    /* Curve interpolation is a property of a key, and the dropdown only ever
-       set the default for *new* keys: pick "Linear" with a key selected and
-       nothing on screen changed. With a key selected it now re-keys that key at
-       its own frame and value with the chosen curve (the kernel replaces a key
-       inserted at an existing frame), and without a selection it stays the
-       default for the keys about to be made. */
-    setAnimationInterpolation(mode) {
-      const value = Math.max(0, Math.min(5, parseInt(mode, 10) || 0));
-      this.currentInterp = value;
-      const sel = this.selectedKey;
-      if (!this.ready || !sel) {
-        refreshAnimationStudioUI();
-        return 0;
-      }
-      const key = readAllKeys(sel.slot, sel.channel)
-        .find(entry => Math.abs(entry.frame - sel.frame) <= 0.01);
-      if (!key) {
-        window.FE?.toast?.('That key is no longer in the channel.');
-        return 0;
-      }
-      this.exports.fe_arena_reset();
-      this.exports.fe_anim_insert_keyframe(sel.slot, sel.channel, key.frame, key.value, value);
-      this.evaluateSceneAtFrame(sceneTimeConfig().curF);
-      refreshAnimationStudioUI();
-      if (typeof window.renderTimelineRulerCanvas === 'function') window.renderTimelineRulerCanvas();
-      window.FE?.toast?.(`${CHANNEL_LABELS[sel.channel]} key at frame ${Math.round(key.frame)} → ${INTERP_LABELS[value] || 'Bezier'}`);
-      return 1;
-    },
-
-    /* Track extrapolation: outside the keyed range the track holds, loops or
-       ping-pongs. The dropdown used to write the mode and redraw the dope sheet
-       without re-evaluating the scene, so the viewport kept showing the old
-       pose until something else moved the playhead. */
-    setTrackExtrapolation(mode) {
-      if (!this.ready) return 0;
-      const extrap = Math.max(0, Math.min(2, parseInt(mode, 10) || 0));
-      const objId = window.FE?.getActiveObjectId?.() || 'cube';
-      const slot = this.getSlotForObjectId(objId);
-      this.exports.fe_arena_reset();
-      const set = this.exports.fe_anim_set_extrapolation(slot, extrap);
-      this.evaluateSceneAtFrame(sceneTimeConfig().curF);
-      refreshAnimationStudioUI();
-      if (typeof window.renderTimelineRulerCanvas === 'function') window.renderTimelineRulerCanvas();
-      window.FE?.toast?.(`Track mode: ${EXTRAP_LABELS[extrap] || 'Hold'}`);
-      return set;
-    },
-
-    setAnimationEditorMode(mode) {
-      this.editorMode = mode === 'graph' ? 'graph' : 'dope';
-      const canvas = document.getElementById('anim-dopesheet-canvas');
-      if (canvas) canvas.style.cursor = this.editorMode === 'graph' ? 'crosshair' : 'ew-resize';
-      if (document.body?.classList) document.body.classList.toggle('anim-graph-mode', this.editorMode === 'graph');
-      renderDopeSheetAndCurveCanvas();
-    },
-
-    setGraphChannel(channel) {
-      this.graphChannel = Math.max(0, Math.min(10, parseInt(channel, 10) || 0));
-      renderDopeSheetAndCurveCanvas();
-    },
-
-    getAnimationCanvasMetrics() {
-      const canvas = document.getElementById('anim-dopesheet-canvas');
-      if (!canvas) return null;
-      const rect = canvas.getBoundingClientRect();
-      const { startF, endF } = sceneTimeConfig();
-      return Object.assign({ rect, startF, endF }, animationCanvasMetrics(rect.width, rect.height, startF, endF));
-    },
-
-    animationValueRange(slot, startF, endF) {
-      if (!this.ready) return { min: -1, max: 1 };
-      let min = Infinity, max = -Infinity;
-      this.exports.fe_arena_reset();
-      const buf = this.allocF32(64);
-      for (let c = 0; c < CH.COUNT; c++) {
-        if (this.exports.fe_anim_get_keyframe_count(slot, c) === 0) continue;
-        const n = this.exports.fe_anim_sample_channel(slot, c, startF, endF, 48, buf.ptr, 64);
-        for (let i = 0; i < n; i++) {
-          const v = buf.view[i];
-          if (!Number.isFinite(v)) continue;
-          if (v < min) min = v;
-          if (v > max) max = v;
-        }
-      }
-      if (!Number.isFinite(min) || !Number.isFinite(max)) return { min: -1, max: 1 };
-      if (max - min < 1e-4) { min -= 0.5; max += 0.5; }
-      const pad = (max - min) * 0.08;
-      return { min: min - pad, max: max + pad };
-    },
-
-    hitTestAnimationKey(clientX, clientY) {
-      if (!this.ready) return null;
-      const m = this.getAnimationCanvasMetrics();
-      if (!m) return null;
-      const px = clientX - m.rect.left;
-      const py = clientY - m.rect.top;
-      if (px < m.padL - 6 || px > m.rect.width - m.padR + 6) return null;
-      const objId = window.FE?.getActiveObjectId?.() || 'cube';
-      const slot = this.getSlotForObjectId(objId);
-      if (this.exports.fe_anim_get_keyframe_count(slot, 0xFFFFFFFF) === 0) return null;
-
-      let best = null;
-      const consider = (channel, frame, value, x, y, radius) => {
-        const d = Math.hypot(x - px, y - py);
-        if (d <= radius && (!best || d < best.d)) best = { slot, channel, frame, value, d };
-      };
-
-      if (this.editorMode === 'graph') {
-        const range = this.animationValueRange(slot, m.startF, m.endF);
-        const valueToY = v => m.padT + m.plotH - ((v - range.min) / (range.max - range.min)) * m.plotH;
-        for (let c = 0; c < CH.COUNT; c++) {
-          for (const key of readAllKeys(slot, c)) {
-            consider(c, key.frame, key.value, m.frameToX(key.frame), valueToY(key.value), 10);
-          }
-        }
-      } else {
-        /* The same rows the sheet draws: one per channel. The hit radius is
-           clamped to the row band, because a fixed 7 px reaches past a row that
-           is only ~12 px tall on a phone - tapping a Scale Y key could select
-           the Scale X key stacked above it. */
-        const rows = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
-        const rowH = m.plotH / rows.length;
-        const radius = Math.max(3, Math.min(7, rowH * 0.45));
-        rows.forEach((c, idx) => {
-          const yMid = m.padT + idx * rowH + rowH * 0.5;
-          for (const key of readAllKeys(slot, c)) {
-            consider(c, key.frame, key.value, m.frameToX(key.frame), yMid, radius);
-          }
-        });
-      }
-      return best;
-    },
-
-    beginKeyDrag(hit) {
-      this.selectedKey = hit ? { slot: hit.slot, channel: hit.channel, frame: hit.frame, value: hit.value } : null;
-      renderDopeSheetAndCurveCanvas();
-    },
-
-    updateKeyDrag(newFrame, newValue) {
-      const sel = this.selectedKey;
-      if (!this.ready || !sel) return false;
-      const frame = Math.round(Math.max(0, newFrame) * 100) / 100;
-      const value = Number.isFinite(newValue) ? newValue : sel.value;
-      if (Math.abs(frame - sel.frame) < 1e-4 && Math.abs(value - sel.value) < 1e-6) return false;
-      const res = this.exports.fe_anim_edit_key(sel.slot, sel.channel, sel.frame, frame, value, 0.8);
-      if (res < 0) return false;
-      sel.frame = frame;
-      sel.value = value;
-      renderDopeSheetAndCurveCanvas();
-      return true;
-    },
-
-    endKeyDrag() {
-      const sel = this.selectedKey;
-      if (!sel) return;
-      this.evaluateSceneAtFrame(sceneTimeConfig().curF);
-      refreshAnimationStudioUI();
-      if (typeof window.renderTimelineRulerCanvas === 'function') window.renderTimelineRulerCanvas();
-    },
-
-    deleteSelectedAnimationKey() {
-      const sel = this.selectedKey;
-      if (!this.ready || !sel) {
-        window.FE?.toast?.('Drag-select a keyframe first');
-        return 0;
-      }
-      const removed = this.exports.fe_anim_delete_keys_in_range(sel.slot, 1 << sel.channel, sel.frame, sel.frame);
-      if (removed > 0) {
-        this.selectedKey = null;
-        this.evaluateSceneAtFrame(sceneTimeConfig().curF);
-        refreshAnimationStudioUI();
-        if (typeof window.renderTimelineRulerCanvas === 'function') window.renderTimelineRulerCanvas();
-        window.FE?.toast?.(`Deleted ${CHANNEL_LABELS[sel.channel]} key at frame ${sel.frame}`);
-      }
-      return removed;
-    },
-
-    duplicateSelectedAnimationKey() {
-      const sel = this.selectedKey;
-      if (!this.ready || !sel) {
-        window.FE?.toast?.('Drag-select a keyframe first');
-        return 0;
-      }
-      const copied = this.exports.fe_anim_duplicate_keys_in_range(sel.slot, 1 << sel.channel, sel.frame, sel.frame, 10);
-      if (copied > 0) {
-        this.selectedKey = { slot: sel.slot, channel: sel.channel, frame: sel.frame + 10, value: sel.value };
-        refreshAnimationStudioUI();
-        window.FE?.toast?.(`Duplicated ${CHANNEL_LABELS[sel.channel]} key to frame ${sel.frame + 10}`);
-      }
-      return copied;
-    },
-
-    /* ---- Simulation bake: freeze cloth / soft body deformation ---- */
-    bakeSimulation() {
-      if (!this.ready) { window.FE?.toast?.('Engine still starting…'); return 0; }
-      const mesh = window.getActiveObjectMesh?.();
-      const record = mesh?.userData?.clothSim || mesh?.userData?.softBodySim;
-      if (!mesh || !record) {
-        window.FE?.toast?.('Select a cloth or soft body object to bake');
-        return 0;
-      }
-      const geo = mesh.geometry;
-      const attr = geo?.attributes?.position;
-      if (!attr) { window.FE?.toast?.('This object has no deformable mesh'); return 0; }
-
-      const { startF, endF, curF, fps } = sceneTimeConfig();
-      const vertexCount = attr.count;
-      const maxFrames = 120;
-      const stepFrames = Math.max(1, Math.ceil((endF - startF + 1) / maxFrames));
-      const frameList = [];
-      for (let f = startF; f <= endF; f += stepFrames) frameList.push(f);
-      if (frameList[frameList.length - 1] !== endF) frameList.push(endF);
-
-      const floatCount = frameList.length * vertexCount * 3;
-      if (floatCount > 4000000) {
-        window.FE?.toast?.('Bake range is too dense — shorten it or use a lighter mesh');
-        return 0;
-      }
-
-      const captured = new Float32Array(floatCount);
-      window.FE?.toast?.('Baking simulation…');
-      try {
-        window.resetAllPhysicsSimulations?.();
-        let next = 0;
-        for (let f = startF; f <= endF; f++) {
-          if (next < frameList.length && frameList[next] === f) {
-            const src = geo.attributes.position.array;
-            captured.set(src.subarray(0, vertexCount * 3), next * vertexCount * 3);
-            next++;
-          }
-          if (f < endF) window.stepPhysicsSimulations?.(1 / fps);
-        }
-      } catch (err) {
-        window.FE?.toast?.('Simulation bake failed: ' + err.message);
-        return 0;
-      }
-
-      this.exports.fe_arena_reset();
-      const inPtr = this.exports.fe_malloc(floatCount * 4);
-      new Float32Array(this.memory.buffer, inPtr, floatCount).set(captured);
-      const outPtr = this.exports.fe_malloc(frameList.length * 4);
-      const keptCount = this.exports.fe_sim_bake_compress(inPtr, frameList.length, vertexCount, 0.0025, outPtr, frameList.length);
-      const keptIndex = new Uint32Array(this.memory.buffer, outPtr, keptCount).slice();
-
-      const frames = [];
-      for (const idx of keptIndex) {
-        frames.push({
-          frame: frameList[idx],
-          positions: captured.slice(idx * vertexCount * 3, (idx + 1) * vertexCount * 3)
-        });
-      }
-      mesh.userData.simBake = {
-        type: mesh.userData.clothSim ? 'Cloth' : 'SoftBody',
-        frameStart: startF,
-        frameEnd: endF,
-        fps,
-        vertexCount,
-        sourceFrames: frameList.length,
-        frames
-      };
-      mesh.userData.simBake._lastFrame = null;
-
-      window.seekTimelinePhysics?.(curF);
-      this.applySimulationBakeAtFrame(curF);
-      refreshAnimationStudioUI();
-      window.FE?.toast?.(`Baked ${frames.length} of ${frameList.length} simulation frames`);
-      return frames.length;
-    },
-
-    clearSimulationBake() {
-      const mesh = window.getActiveObjectMesh?.();
-      const bake = mesh?.userData?.simBake;
-      if (!bake) { window.FE?.toast?.('No baked simulation on this object'); return 0; }
-      delete mesh.userData.simBake;
-      try {
-        window.SimEngine?.resetSimulation?.(bake.type, mesh);
-      } catch {}
-      window.seekTimelinePhysics?.(sceneTimeConfig().curF);
-      refreshAnimationStudioUI();
-      window.FE?.toast?.('Cleared simulation bake');
-      return 1;
-    },
-
-    applySimulationBakeAtFrame(frame) {
-      const eng = window.FE?.engines?.core;
-      if (!eng?.sc) return false;
-      let applied = false;
-      eng.sc.children.forEach(child => {
-        const bake = child.userData?.simBake;
-        if (!bake || !bake.frames?.length) return;
-        const attr = child.geometry?.attributes?.position;
-        if (!attr) return;
-        const frames = bake.frames;
-        const f = Math.max(frames[0].frame, Math.min(frames[frames.length - 1].frame, frame));
-        let i = 0;
-        while (i < frames.length - 1 && frames[i + 1].frame <= f) i++;
-        const a = frames[i];
-        const b = frames[Math.min(frames.length - 1, i + 1)];
-        const span = Math.max(1e-6, b.frame - a.frame);
-        const t = a === b ? 0 : Math.max(0, Math.min(1, (f - a.frame) / span));
-        const dst = attr.array;
-        const pa = a.positions, pb = b.positions;
-        const count = Math.min(dst.length, pa.length);
-        if (t < 1e-4) {
-          dst.set(pa.subarray(0, count));
-        } else {
-          for (let k = 0; k < count; k++) dst[k] = pa[k] + (pb[k] - pa[k]) * t;
-        }
-        attr.needsUpdate = true;
-        if (child.geometry.computeVertexNormals) child.geometry.computeVertexNormals();
-        bake._lastFrame = f;
-        applied = true;
-      });
-      return applied;
-    },
-
-    /* ---- Onion skin ghosts ---- */
-    _onionGhostMaterial(obj, past) {
-      const T = window.THREE;
-      if (!T) return null;
-      this._onionMaterials = this._onionMaterials || {};
-      if (this._onionMaterialSource !== obj.uuid) {
-        this._onionMaterials = {};
-        this._onionMaterialSource = obj.uuid;
-      }
-      const key = past ? 'past' : 'future';
-      if (!this._onionMaterials[key]) {
-        const base = Array.isArray(obj.material) ? obj.material[0] : obj.material;
-        const material = base?.clone?.();
-        if (!material) return null;
-        material.transparent = true;
-        material.opacity = past ? 0.2 : 0.14;
-        material.depthWrite = false;
-        if (material.color) material.color.setHex(past ? 0x38bdf8 : 0xf472b6);
-        if (material.emissive) material.emissive.setHex(past ? 0x0b3a5a : 0x4a1030);
-        if ('metalness' in material) material.metalness = 0;
-        if ('roughness' in material) material.roughness = 1;
-        this._onionMaterials[key] = material;
-      }
-      return this._onionMaterials[key];
-    },
-
-    updateOnionSkin() {
-      const T = window.THREE;
-      const eng = window.FE?.engines?.core;
-      if (!T || !eng?.sc) return;
-      if (!this._onionGroup) {
-        this._onionGroup = new T.Group();
-        this._onionGroup.name = 'OnionSkin';
-        this._onionGroup.userData.feOnionGhost = true;
-        eng.sc.add(this._onionGroup);
-      }
-      const group = this._onionGroup;
-      if (!group.parent) eng.sc.add(group);
-      for (let i = group.children.length - 1; i >= 0; i--) group.remove(group.children[i]);
-      const sheet = document.getElementById('animation-sheet');
-      const open = !!(sheet && !sheet.hidden && sheet.style.display !== 'none');
-      if (!this.onionSkin.enabled || !open || !this.ready || window.timelineConfig?.isPlaying) {
-        group.visible = false;
-        return;
-      }
-
-      const objId = window.FE?.getActiveObjectId?.() || 'cube';
-      const obj = window.getActiveObjectMesh?.();
-      if (!obj || !obj.geometry) { group.visible = false; return; }
-      const slot = this.getSlotForObjectId(objId);
-      if (this.exports.fe_anim_get_keyframe_count(slot, 0xFFFFFFFF) === 0) { group.visible = false; return; }
-
-      const { startF, endF, curF } = sceneTimeConfig();
-      const before = Math.max(0, Math.min(5, this.onionSkin.before | 0));
-      const after = Math.max(0, Math.min(5, this.onionSkin.after | 0));
-      const offsets = [];
-      for (let d = 1; d <= Math.max(before, after); d++) {
-        if (d <= before) offsets.push(-d);
-        if (d <= after) offsets.push(d);
-      }
-
-      this.exports.fe_arena_reset();
-      const out = this.allocF32(15);
-      const parentWorld = obj.parent && obj.parent !== eng.sc ? obj.parent.matrixWorld : null;
-      let made = 0;
-      for (const off of offsets) {
-        const ghostFrame = Math.max(startF, Math.min(endF, curF + off));
-        if (Math.abs(ghostFrame - curF) < 1e-3) continue;
-        if (this.exports.fe_anim_evaluate_object(slot, ghostFrame, startF, endF, out.ptr) <= 0) continue;
-        const v = out.view;
-        const material = this._onionGhostMaterial(obj, off < 0);
-        if (!material) continue;
-        const ghost = new T.Mesh(obj.geometry, material);
-        const pos = new T.Vector3(v[0], v[1], v[2]);
-        const quat = new T.Quaternion().setFromEuler(new T.Euler(v[3] * DEG2RAD, v[4] * DEG2RAD, v[5] * DEG2RAD, 'XYZ'));
-        const scl = new T.Vector3(Math.max(0.01, v[6]), Math.max(0.01, v[7]), Math.max(0.01, v[8]));
-        if (parentWorld) {
-          const local = new T.Matrix4().compose(pos, quat, scl);
-          ghost.matrixAutoUpdate = false;
-          ghost.matrix.multiplyMatrices(parentWorld, local);
-        } else {
-          ghost.position.copy(pos);
-          ghost.quaternion.copy(quat);
-          ghost.scale.copy(scl);
-        }
-        ghost.raycast = () => {};
-        ghost.userData.feOnionGhost = true;
-        ghost.renderOrder = -1;
-        group.add(ghost);
-        made++;
-      }
-      group.visible = made > 0;
-    },
-
-    toggleOnionSkin() {
-      this.onionSkin.enabled = !this.onionSkin.enabled;
-      const range = parseInt(document.getElementById('anim-onion-range')?.value || '2', 10) || 2;
-      this.onionSkin.before = range;
-      this.onionSkin.after = range;
-      this.updateOnionSkin();
-      refreshAnimationStudioUI();
-      window.FE?.toast?.(this.onionSkin.enabled ? `Onion skin on (${range} before / ${range} after)` : 'Onion skin off');
-    },
-
-    setOnionRange(value) {
-      const range = Math.max(1, Math.min(5, parseInt(value, 10) || 2));
-      this.onionSkin.before = range;
-      this.onionSkin.after = range;
-      if (this.onionSkin.enabled) this.updateOnionSkin();
-    },
-
-    /* ---- Motion trail ---- */
-    updateMotionTrail() {
-      const T = window.THREE;
-      const eng = window.FE?.engines?.core;
-      if (!T || !eng?.sc) return;
-      if (!this._trailGroup) {
-        this._trailGroup = new T.Group();
-        this._trailGroup.name = 'MotionTrail';
-        this._trailGroup.userData.feOnionGhost = true;
-        const geo = new T.BufferGeometry();
-        geo.setAttribute('position', new T.BufferAttribute(new Float32Array(3 * 128), 3));
-        geo.setAttribute('color', new T.BufferAttribute(new Float32Array(3 * 128), 3));
-        const mat = new T.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.9, depthWrite: false });
-        this._trailLine = new T.Line(geo, mat);
-        this._trailLine.frustumCulled = false;
-        this._trailGroup.add(this._trailLine);
-        eng.sc.add(this._trailGroup);
-      }
-      const group = this._trailGroup;
-      if (!group.parent) eng.sc.add(group);
-      const sheet = document.getElementById('animation-sheet');
-      const sheetOpen = !!(sheet && !sheet.hidden && sheet.style.display !== 'none');
-      if (!this.motionTrail.enabled || !sheetOpen || !this.ready) { group.visible = false; return; }
-
-      /* Playback calls this once per frame for a path that only changes when a
-         key does. The line is left standing instead of being rebuilt 60 times
-         a second, which is what it cost on a phone. */
-      if (window.timelineConfig?.isPlaying) return;
-
-      const objId = window.FE?.getActiveObjectId?.() || 'cube';
-      const obj = window.getActiveObjectMesh?.();
-      const slot = this.getSlotForObjectId(objId);
-      if (!obj || this.exports.fe_anim_get_keyframe_count(slot, 0xFFFFFFFF) === 0) { group.visible = false; return; }
-
-      const { startF, endF, curF } = sceneTimeConfig();
-      const length = Math.max(2, Math.min(120, this.motionTrail.length | 0));
-      const from = Math.max(startF, curF - length);
-      const to = curF;
-      /* The sample block is 64 floats: asking for more used to give back a
-         truncated curve with a flat tail, so the count is clamped here. */
-      const count = Math.max(2, Math.min(64, Math.round(to - from) + 1));
-
-      const base = this.readObjectChannels11(objId);
-      this.exports.fe_arena_reset();
-      const buf = this.allocF32(64);
-      const coords = [];
-      for (let c = 0; c < 3; c++) {
-        if (this.exports.fe_anim_get_keyframe_count(slot, c) > 0) {
-          const n = this.exports.fe_anim_sample_channel(slot, c, from, to, count, buf.ptr, 64);
-          const arr = new Float32Array(count);
-          for (let i = 0; i < count; i++) arr[i] = buf.view[Math.min(n - 1, i)];
-          coords.push(arr);
-        } else {
-          coords.push(new Float32Array(count).fill(base[c]));
-        }
-      }
-
-      const geo = this._trailLine.geometry;
-      const posAttr = geo.attributes.position;
-      const colAttr = geo.attributes.color;
-      const positions = posAttr.array;
-      const colors = colAttr.array;
-      const now = new T.Color(0xffd166);
-      const old = new T.Color(0x6366f1);
-      const mix = new T.Color();
-      /* The channels hold the object's own space; the trail lives in the scene,
-         so a parented object's path is carried through its parent first - the
-         same correction the onion skin makes. */
-      const parentWorld = obj.parent && obj.parent !== eng.sc ? obj.parent.matrixWorld : null;
-      const point = new T.Vector3();
-      for (let i = 0; i < count; i++) {
-        if (parentWorld) {
-          point.set(coords[0][i], coords[1][i], coords[2][i]).applyMatrix4(parentWorld);
-        } else {
-          point.set(coords[0][i], coords[1][i], coords[2][i]);
-        }
-        positions[i * 3] = point.x;
-        positions[i * 3 + 1] = point.y;
-        positions[i * 3 + 2] = point.z;
-        mix.copy(old).lerp(now, count === 1 ? 1 : i / (count - 1));
-        colors[i * 3] = mix.r;
-        colors[i * 3 + 1] = mix.g;
-        colors[i * 3 + 2] = mix.b;
-      }
-      posAttr.needsUpdate = true;
-      colAttr.needsUpdate = true;
-      geo.setDrawRange(0, count);
-      geo.computeBoundingSphere();
-      group.visible = true;
-    },
-
-    toggleMotionTrail() {
-      this.motionTrail.enabled = !this.motionTrail.enabled;
-      this.updateMotionTrail();
-      refreshAnimationStudioUI();
-      window.FE?.toast?.(this.motionTrail.enabled ? 'Motion trail on' : 'Motion trail off');
-    },
-
-    /* ---- Camera path animation ---- */
-    buildCameraPath() {
-      if (!this.ready) { window.FE?.toast?.('Engine still starting…'); return 0; }
-      const T = window.THREE;
-      const eng = window.FE?.engines?.core;
-      const camObj = this.resolveObjectById('camera');
-      if (!T || !eng?.sc || !camObj) { window.FE?.toast?.('Camera is not ready'); return 0; }
-
-      const { startF, endF, curF } = sceneTimeConfig();
-      const target = new T.Vector3(0, 1, 0);
-      const active = window.getActiveObjectMesh?.();
-      if (active && active !== camObj) active.getWorldPosition(target);
-
-      const ampEl = document.getElementById('anim-preset-amp');
-      const amp = ampEl ? Math.max(0.1, Number(ampEl.value) || 1) : 1;
-      let size = 2;
-      if (active) {
-        const box = new T.Box3().setFromObject(active);
-        if (!box.isEmpty()) {
-          const s = box.getSize(new T.Vector3());
-          size = Math.max(s.x, s.y, s.z, 0.5);
-        }
-      }
-      const radius = Math.max(2.2, size * 1.9 * amp);
-      const height = Math.max(0.6, radius * 0.32);
-      const baseAngle = Math.atan2(camObj.position.z - target.z, camObj.position.x - target.x);
-
-      const controlCount = 9;
-      const control = new Float32Array(controlCount * 3);
-      for (let i = 0; i < controlCount; i++) {
-        const a = baseAngle + (i / controlCount) * Math.PI * 2;
-        control[i * 3] = target.x + Math.cos(a) * radius;
-        control[i * 3 + 1] = target.y + height;
-        control[i * 3 + 2] = target.z + Math.sin(a) * radius;
-      }
-
-      this.exports.fe_arena_reset();
-      const inPtr = this.exports.fe_malloc(control.length * 4);
-      new Float32Array(this.memory.buffer, inPtr, control.length).set(control);
-      const perSegment = 8;
-      const outCap = controlCount * perSegment * 3 + 3;
-      const outPtr = this.exports.fe_malloc(outCap * 4);
-      const pathCount = this.exports.fe_anim_catmull_rom(inPtr, controlCount, perSegment, outPtr, outCap);
-      if (!pathCount) { window.FE?.toast?.('Camera path could not be generated'); return 0; }
-      const path = new Float32Array(this.memory.buffer, outPtr, pathCount * 3).slice();
-
-      const maxKeys = 96;
-      const step = Math.max(1, Math.round((endF - startF) / maxKeys));
-      const sampleCount = Math.min(128, Math.floor((endF - startF) / step) + 1);
-      const samples = new Float32Array(sampleCount * 11);
-      const tmpCam = new T.PerspectiveCamera();
-      const euler = new T.Euler();
-      const pos = new T.Vector3();
-      const fov = camObj.fov || eng.sceneCamera?.fov || 39.6;
-
-      for (let s = 0; s < sampleCount; s++) {
-        const t = sampleCount === 1 ? 0 : s / (sampleCount - 1);
-        const pi = Math.min(pathCount - 1, Math.round(t * (pathCount - 1)));
-        pos.set(path[pi * 3], path[pi * 3 + 1], path[pi * 3 + 2]);
-        tmpCam.position.copy(pos);
-        tmpCam.up.set(0, 1, 0);
-        tmpCam.lookAt(target);
-        euler.setFromQuaternion(tmpCam.quaternion, 'XYZ');
-        samples[s * 11 + 0] = pos.x;
-        samples[s * 11 + 1] = pos.y;
-        samples[s * 11 + 2] = pos.z;
-        samples[s * 11 + 3] = euler.x * RAD2DEG;
-        samples[s * 11 + 4] = euler.y * RAD2DEG;
-        samples[s * 11 + 5] = euler.z * RAD2DEG;
-        samples[s * 11 + 6] = 1;
-        samples[s * 11 + 7] = 1;
-        samples[s * 11 + 8] = 1;
-        samples[s * 11 + 9] = fov;
-        samples[s * 11 + 10] = 0;
-      }
-
-      const slot = this.getSlotForObjectId('camera');
-      const rest = this.readObjectChannels11('camera');
-      const restPtr = this.exports.fe_malloc(11 * 4);
-      new Float32Array(this.memory.buffer, restPtr, 11).set(rest);
-      this.exports.fe_anim_ensure_object(slot, restPtr);
-
-      const samplePtr = this.exports.fe_malloc(samples.length * 4);
-      new Float32Array(this.memory.buffer, samplePtr, samples.length).set(samples);
-      const mask = 0x3f | (1 << 9);
-      const written = this.exports.fe_anim_bake_samples(slot, mask, startF, step, samplePtr, sampleCount, 0, 1e-3);
-      this.evaluateSceneAtFrame(curF);
-      refreshAnimationStudioUI();
-      if (typeof window.renderTimelineRulerCanvas === 'function') window.renderTimelineRulerCanvas();
-      window.FE?.toast?.(`Camera path: ${written} keys over frames ${startF}–${endF}`);
-      return written;
-    },
-
-    /* ---- glTF animation export ---- */
-    exportAnimatedGLTF() {
-      const W = window.FEWorkspaceExport;
-      if (!W) {
-        window.FE?.toast?.('The export module did not load');
-        return;
-      }
-      if (!this.ready || this.exports.fe_anim_get_total_keyframes() === 0) {
-        window.FE?.toast?.('Nothing to export — add keyframes first');
-        return;
-      }
-      const eng = window.FE?.engines?.core;
-      if (!eng?.sc) return;
-      const { startF, endF, fps } = sceneTimeConfig();
-      const frameCount = Math.max(2, Math.round(endF - startF) + 1);
-
-      /* Same collection as the static exporters: editor furniture never
-         leaves the app, and an instanced mesh is baked where it stands. */
-      const { nodes, objectNames } = window.workspaceExportNodes(eng);
-      if (!nodes.length) {
-        window.FE?.toast?.('Nothing to export — the workspace has no renderable mesh');
-        return;
-      }
-
-      const entries = [];
-      for (const [objId, slot] of this.objectSlots.entries()) {
-        if (this.exports.fe_anim_get_keyframe_count(slot, 0xFFFFFFFF) === 0) continue;
-        const obj = this.resolveObjectById(objId);
-        if (!obj) continue;
-        const nodeName = objectNames.get(obj);
-        if (!nodeName) continue;
-        entries.push({ objId, slot, obj, nodeName });
-      }
-      if (!entries.length) {
-        window.FE?.toast?.('The keyed objects are not exported meshes');
-        return;
-      }
-
-      const channels = [];
-      for (const { slot, nodeName } of entries) {
-        this.exports.fe_arena_reset();
-        const cap = frameCount * 11;
-        const ptr = this.exports.fe_malloc(cap * 4);
-        const n = this.exports.fe_anim_sample_object(slot, startF, endF, frameCount, ptr, cap);
-        if (!n) continue;
-        const v = new Float32Array(this.memory.buffer, ptr, n * 11).slice();
-
-        const times = new Float32Array(n);
-        const positions = new Float32Array(n * 3);
-        const quaternions = new Float32Array(n * 4);
-        const scales = new Float32Array(n * 3);
-        const euler = new THREE.Euler();
-        const quat = new THREE.Quaternion();
-        for (let i = 0; i < n; i++) {
-          times[i] = i / fps;
-          const b = i * 11;
-          positions[i * 3] = v[b];
-          positions[i * 3 + 1] = v[b + 1];
-          positions[i * 3 + 2] = v[b + 2];
-          euler.set(v[b + 3] * DEG2RAD, v[b + 4] * DEG2RAD, v[b + 5] * DEG2RAD, 'XYZ');
-          quat.setFromEuler(euler);
-          quaternions[i * 4] = quat.x;
-          quaternions[i * 4 + 1] = quat.y;
-          quaternions[i * 4 + 2] = quat.z;
-          quaternions[i * 4 + 3] = quat.w;
-          scales[i * 3] = Math.max(0.01, v[b + 6]);
-          scales[i * 3 + 1] = Math.max(0.01, v[b + 7]);
-          scales[i * 3 + 2] = Math.max(0.01, v[b + 8]);
-        }
-        channels.push({ node: nodeName, path: 'translation', times, values: positions });
-        channels.push({ node: nodeName, path: 'rotation', times, values: quaternions });
-        channels.push({ node: nodeName, path: 'scale', times, values: scales });
-      }
-
-      if (!channels.length) {
-        window.FE?.toast?.('No keyframed objects found in the scene');
-        return;
-      }
-
-      try {
-        const json = W.buildGLTF(nodes, {
-          sceneName: '3D Workspace',
-          animations: [{ name: 'FinalEffectAnimation', channels }]
-        });
-        const blob = new Blob([JSON.stringify(json, null, 2)], { type: 'model/gltf+json' });
-        const name = 'FinalEffect-Animated.gltf';
-        if (typeof window.downloadBlob === 'function') window.downloadBlob(blob, name);
-        else {
-          const a = document.createElement('a');
-          a.href = URL.createObjectURL(blob);
-          a.download = name;
-          a.click();
-          setTimeout(() => URL.revokeObjectURL(a.href), 4000);
-        }
-        const animated = json.animations?.[0]?.channels.length || 0;
-        window.FE?.toast?.(`Exported ${name} — ${nodes.length} meshes, ${animated} animated channels`);
-      } catch (err) {
-        console.error('Animated glTF export failed:', err);
-        window.FE?.toast?.('glTF export failed: ' + err.message);
-      }
-    }
+    /* The timeline wrapper calls these on every frame change. With the panel
+       empty there is nothing to update, and returning 0 says so without
+       throwing. */
+    applySimulationBakeAtFrame() { return 0; },
+    updateOnionSkin() { return 0; },
+    updateMotionTrail() { return 0; },
   });
 
+  /* Exported under the old names as well, so the timeline wrapper and the
+     open/close hooks do not have to know the panel changed. */
   function refreshAnimationStudioUI() {
-    const sheet = document.getElementById('animation-sheet');
-    if (!sheet) return;
-    const objId = window.FE?.getActiveObjectId?.() || 'cube';
-    const objName = window.getActiveObjectDisplayName?.() || objId;
-    const slot = FECppEngine.getSlotForObjectId(objId);
-
-    const activeLabel = document.getElementById('anim-active-target');
-    if (activeLabel) activeLabel.textContent = objName;
-
-    const totalKeys = FECppEngine.ready ? FECppEngine.exports.fe_anim_get_keyframe_count(slot, 0xFFFFFFFF) : 0;
-    const countLabel = document.getElementById('anim-key-count-badge');
-    if (countLabel) countLabel.textContent = `${totalKeys} Keys`;
-
-    const extrapSel = document.getElementById('anim-extrap-select');
-    if (extrapSel && FECppEngine.ready) {
-      extrapSel.value = String(FECppEngine.exports.fe_anim_get_extrapolation(slot));
-    }
-
-    /* The two curve dropdowns show what is actually in force: the selected
-       key's own curve, or the default the next key will be made with. */
-    const interpSel = document.getElementById('anim-interp-select');
-    if (interpSel) {
-      const sel = FECppEngine.selectedKey;
-      let shown = FECppEngine.currentInterp;
-      if (sel && FECppEngine.ready) {
-        const key = readAllKeys(sel.slot, sel.channel).find(entry => Math.abs(entry.frame - sel.frame) <= 0.01);
-        if (key) shown = key.interp;
-      }
-      interpSel.value = String(shown);
-    }
-
-    const autoBtn = document.getElementById('btn-anim-autokey');
-    if (autoBtn) {
-      autoBtn.classList.toggle('active-autokey', FECppEngine.autoKey);
-      autoBtn.textContent = FECppEngine.autoKey ? '⏺ Auto-Key ON' : '⏺ Auto-Key';
-    }
-
-    const keySetSelect = document.getElementById('anim-keying-set');
-    if (keySetSelect) keySetSelect.value = FECppEngine.keyingSet;
-
-    const modeSelect = document.getElementById('anim-editor-mode');
-    if (modeSelect) modeSelect.value = FECppEngine.editorMode;
-
-    const channelSelect = document.getElementById('anim-graph-channel');
-    if (channelSelect) channelSelect.value = String(FECppEngine.graphChannel);
-
-    const onionBtn = document.getElementById('anim-onion-toggle');
-    if (onionBtn) {
-      onionBtn.classList.toggle('is-on', FECppEngine.onionSkin.enabled);
-      onionBtn.setAttribute('aria-pressed', FECppEngine.onionSkin.enabled ? 'true' : 'false');
-    }
-    const onionRange = document.getElementById('anim-onion-range');
-    if (onionRange) onionRange.value = String(FECppEngine.onionSkin.before);
-
-    const trailBtn = document.getElementById('anim-trail-toggle');
-    if (trailBtn) {
-      trailBtn.classList.toggle('is-on', FECppEngine.motionTrail.enabled);
-      trailBtn.setAttribute('aria-pressed', FECppEngine.motionTrail.enabled ? 'true' : 'false');
-    }
-
-    const bakeStatus = document.getElementById('anim-bake-status');
-    if (bakeStatus) {
-      const mesh = window.getActiveObjectMesh?.();
-      const bake = mesh?.userData?.simBake;
-      bakeStatus.textContent = bake
-        ? `${bake.frames.length} baked frames · ${bake.frameStart}–${bake.frameEnd}`
-        : 'No simulation bake';
-      bakeStatus.classList.toggle('is-on', !!bake);
-    }
-
-    const dupBtn = document.getElementById('anim-dup-btn');
-    const delSelBtn = document.getElementById('anim-del-sel-btn');
-    const hasSelection = !!FECppEngine.selectedKey;
-    if (dupBtn) dupBtn.disabled = !hasSelection;
-    if (delSelBtn) delSelBtn.disabled = !hasSelection;
-
-    FECppEngine.updateOnionSkin();
-    FECppEngine.updateMotionTrail();
-    if (typeof window.timelineAutoFitRange === 'function') window.timelineAutoFitRange();
-    renderDopeSheetAndCurveCanvas();
+    FECppEngine.refreshPanel();
   }
   window.refreshAnimationStudioUI = refreshAnimationStudioUI;
 
+  /* The dope sheet canvas no longer exists, but the timeline wrapper still
+     asks for a redraw. A no-op that returns cleanly is the correct answer. */
   function renderDopeSheetAndCurveCanvas() {
-    const canvas = document.getElementById('anim-dopesheet-canvas');
-    if (!canvas) return;
-    const parent = canvas.parentElement;
-    const w = Math.max(260, parent?.clientWidth || 500);
-    const h = Math.max(150, parent?.clientHeight || 168);
-    if (canvas.width !== w || canvas.height !== h) {
-      canvas.width = w;
-      canvas.height = h;
-    }
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    ctx.fillStyle = '#0b0d14';
-    ctx.fillRect(0, 0, w, h);
-
-    const { startF, endF, curF } = sceneTimeConfig();
-    const m = animationCanvasMetrics(w, h, startF, endF);
-    const objId = window.FE?.getActiveObjectId?.() || 'cube';
-    const slot = FECppEngine.getSlotForObjectId(objId);
-    const graph = FECppEngine.editorMode === 'graph';
-    const sel = FECppEngine.selectedKey;
-
-    /* Frame grid shared by both editors */
-    ctx.strokeStyle = '#1c2030';
-    ctx.lineWidth = 1;
-    ctx.fillStyle = '#64748b';
-    ctx.font = '10px monospace';
-    ctx.textAlign = 'center';
-    const step = Math.max(5, Math.round((endF - startF) / 8 / 5) * 5);
-    for (let f = startF; f <= endF; f += step) {
-      const x = m.frameToX(f);
-      ctx.beginPath();
-      ctx.moveTo(x, m.padT - 4);
-      ctx.lineTo(x, h - m.padB);
-      ctx.stroke();
-      ctx.fillText(String(f), x, 13);
-    }
-
-    if (!FECppEngine.ready) {
-      ctx.fillStyle = '#64748b';
-      ctx.font = '12px -apple-system, BlinkMacSystemFont, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText('Animation engine starting…', w * 0.5, h * 0.5);
-      return;
-    }
-
-    const anyKeys = FECppEngine.exports.fe_anim_get_keyframe_count(slot, 0xFFFFFFFF) > 0;
-
-    if (graph) {
-      const active = FECppEngine.graphChannel;
-      const range = FECppEngine.animationValueRange(slot, startF, endF);
-      FECppEngine._graphRange = range;
-      const valueToY = v => m.padT + m.plotH - ((v - range.min) / (range.max - range.min)) * m.plotH;
-
-      ctx.strokeStyle = '#161a27';
-      ctx.fillStyle = '#64748b';
-      ctx.font = '9px monospace';
-      ctx.textAlign = 'right';
-      for (let g = 0; g <= 4; g++) {
-        const y = m.padT + (m.plotH * g) / 4;
-        ctx.beginPath();
-        ctx.moveTo(m.padL, y);
-        ctx.lineTo(w - m.padR, y);
-        ctx.stroke();
-        const value = range.max - ((range.max - range.min) * g) / 4;
-        ctx.fillText(value.toFixed(Math.abs(value) < 10 ? 2 : 1), m.padL - 6, y + 3);
-      }
-      ctx.textAlign = 'left';
-      ctx.fillStyle = CHANNEL_COLORS[active];
-      ctx.font = '10px -apple-system, BlinkMacSystemFont, sans-serif';
-      ctx.fillText(`Graph · ${CHANNEL_LABELS[active]}`, 8, m.padT + 12);
-
-      if (!anyKeys) {
-        ctx.fillStyle = '#475569';
-        ctx.font = '12px -apple-system, BlinkMacSystemFont, sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillText('No keys yet — key the selected object to edit its curves', w * 0.5, h * 0.5);
-      } else {
-        FECppEngine.exports.fe_arena_reset();
-        const buf = FECppEngine.allocF32(64);
-        const samples = 48;
-        for (let c = 0; c < CH.COUNT; c++) {
-          const keyCount = FECppEngine.exports.fe_anim_get_keyframe_count(slot, c);
-          if (keyCount === 0) continue;
-          const n = FECppEngine.exports.fe_anim_sample_channel(slot, c, startF, endF, samples, buf.ptr, 64);
-          const isActive = c === active;
-          ctx.strokeStyle = CHANNEL_COLORS[c] + (isActive ? 'ee' : '3a');
-          ctx.lineWidth = isActive ? 1.8 : 1;
-          ctx.beginPath();
-          for (let i = 0; i < n; i++) {
-            const x = m.padL + (i / Math.max(1, n - 1)) * m.plotW;
-            const y = valueToY(buf.view[i]);
-            if (i === 0) ctx.moveTo(x, y);
-            else ctx.lineTo(x, y);
-          }
-          ctx.stroke();
-        }
-
-        for (let c = 0; c < CH.COUNT; c++) {
-          const isActive = c === active;
-          for (const key of readAllKeys(slot, c)) {
-            const x = m.frameToX(key.frame);
-            const y = valueToY(key.value);
-            if (x < m.padL - 6 || x > w - m.padR + 6) continue;
-            ctx.fillStyle = CHANNEL_COLORS[c];
-            ctx.globalAlpha = isActive ? 1 : 0.45;
-            ctx.beginPath();
-            ctx.arc(x, y, isActive ? 4.2 : 3.2, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.globalAlpha = 1;
-            if (sel && sel.channel === c && Math.abs(sel.frame - key.frame) < 0.01) {
-              ctx.strokeStyle = '#fde047';
-              ctx.lineWidth = 2;
-              ctx.beginPath();
-              ctx.arc(x, y, 7.5, 0, Math.PI * 2);
-              ctx.stroke();
-            }
-          }
-        }
-      }
-    } else {
-      /* One row per channel, the way a dope sheet stacks them. Four summary rows
-         put every channel's keys on the same line, so a key on Location X at
-         frame 10 and one on Location Y at frame 20 sat side by side on one row
-         and the second read as if it had replaced the first - while in the
-         kernel they are two channels and both keys are there. A row each also
-         says which channel a key belongs to without asking, and a row dims
-         while its channel has no keys at all. */
-      const rows = [
-        { c: 0, label: 'Location X' }, { c: 1, label: 'Location Y' }, { c: 2, label: 'Location Z' },
-        { c: 3, label: 'Rotation X' }, { c: 4, label: 'Rotation Y' }, { c: 5, label: 'Rotation Z' },
-        { c: 6, label: 'Scale X' },    { c: 7, label: 'Scale Y' },    { c: 8, label: 'Scale Z' },
-        { c: 9, label: 'Lens/Light' }, { c: 10, label: 'Roughness' }
-      ];
-      const rowH = m.plotH / rows.length;
-
-      rows.forEach((row, idx) => {
-        const yMid = m.padT + idx * rowH + rowH * 0.5;
-        ctx.strokeStyle = '#171b29';
-        ctx.beginPath();
-        ctx.moveTo(0, m.padT + (idx + 1) * rowH);
-        ctx.lineTo(w, m.padT + (idx + 1) * rowH);
-        ctx.stroke();
-
-        if (!anyKeys) return;
-        FECppEngine.exports.fe_arena_reset();
-        const kBuf = FECppEngine.allocF32(128 * 3);
-
-        const c = row.c;
-        const n = FECppEngine.exports.fe_anim_list_object_keyframes(slot, c, kBuf.ptr, 128);
-
-        ctx.fillStyle = n > 0 ? CHANNEL_COLORS[c] : '#64748b';
-        ctx.globalAlpha = n > 0 ? 1 : 0.6;
-        ctx.font = '10px -apple-system, BlinkMacSystemFont, sans-serif';
-        ctx.textAlign = 'left';
-        ctx.fillText(row.label, 10, yMid + 3.5);
-        ctx.globalAlpha = 1;
-        if (n === 0) return;
-
-        /* The channel's curve, faint, behind its keys: the sheet still shows
-           the shape of the motion, and the Graph editor remains the place to
-           edit it. */
-        const samples = 48;
-        const vals = new Float32Array(samples + 1);
-        let minV = Infinity, maxV = -Infinity;
-        for (let s = 0; s <= samples; s++) {
-          const sf = startF + ((endF - startF) * s) / samples;
-          const v = FECppEngine.exports.fe_anim_evaluate_channel(slot, c, sf, startF, endF);
-          vals[s] = v;
-          if (v < minV) minV = v;
-          if (v > maxV) maxV = v;
-        }
-        const spanV = Math.max(0.01, maxV - minV);
-        ctx.strokeStyle = CHANNEL_COLORS[c] + '55';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        for (let s = 0; s <= samples; s++) {
-          const x = m.padL + (s / samples) * m.plotW;
-          const norm = (vals[s] - minV) / spanV;
-          const y = (m.padT + idx * rowH + rowH - 3) - norm * (rowH - 7);
-          if (s === 0) ctx.moveTo(x, y);
-          else ctx.lineTo(x, y);
-        }
-        ctx.stroke();
-
-        for (let k = 0; k < n; k++) {
-          const kf = kBuf.view[k * 3];
-          const x = m.frameToX(kf);
-          if (x < m.padL - 4 || x > w - m.padR + 4) continue;
-          const here = Math.abs(kf - curF) < 0.5;
-          const size = Math.min(4.5, Math.max(3, rowH * 0.32));
-          ctx.fillStyle = here ? '#fbbf24' : CHANNEL_COLORS[c];
-          ctx.beginPath();
-          ctx.moveTo(x, yMid - size);
-          ctx.lineTo(x + size, yMid);
-          ctx.lineTo(x, yMid + size);
-          ctx.lineTo(x - size, yMid);
-          ctx.closePath();
-          ctx.fill();
-          if (here) {
-            ctx.strokeStyle = '#0b0d14';
-            ctx.lineWidth = 1;
-            ctx.stroke();
-          }
-          if (sel && sel.channel === c && Math.abs(sel.frame - kf) < 0.01) {
-            ctx.strokeStyle = '#fde047';
-            ctx.lineWidth = 2;
-            ctx.strokeRect(x - 7, yMid - 7, 14, 14);
-          }
-        }
-      });
-
-      if (!anyKeys) {
-        ctx.fillStyle = '#475569';
-        ctx.font = '12px -apple-system, BlinkMacSystemFont, sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillText('No keys yet — press + Key All to animate this object', w * 0.5, h * 0.5);
-      }
-    }
-
-    /* Current playhead line */
-    const playX = m.frameToX(curF);
-    if (playX >= m.padL && playX <= w - m.padR) {
-      ctx.strokeStyle = '#6366f1';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(playX, 0);
-      ctx.lineTo(playX, h);
-      ctx.stroke();
-    }
+    return 0;
   }
   window.renderDopeSheetAndCurveCanvas = renderDopeSheetAndCurveCanvas;
+
 
   /* Which controls the chosen engine can honour. The path tracer takes samples
      and bounces; the raster engine has neither, so leaving those two live makes
@@ -3035,13 +2101,32 @@
   function syncRenderEngineEnabled() {
     const engine = document.getElementById('render-engine-select')?.value || 'cycles_cpp';
     const isPath = engine === 'cycles_cpp';
+    const reason = engine === 'filament'
+      ? 'Filament is not a path tracer: it lights and renders the scene with its own PBR pipeline, so samples and bounces do not apply.'
+      : 'Only the path tracer takes samples and bounces; FE Eevee renders the WebGL frame once.';
     for (const id of ['render-samples-select', 'render-bounces-select']) {
       const el = document.getElementById(id);
       if (!el) continue;
       el.disabled = !isPath;
-      el.title = isPath ? '' : 'Only the path tracer takes samples and bounces; FE Eevee renders the WebGL frame once.';
+      el.title = isPath ? '' : reason;
       const row = el.closest('.render-row');
       if (row) row.style.opacity = isPath ? '' : '0.55';
+    }
+
+    /* The note about the download, shown only while Filament is the choice. */
+    const note = document.getElementById('render-filament-note');
+    if (note) note.hidden = engine !== 'filament';
+
+    /* Two canvases, one visible. The trace target keeps its last frame, so
+       switching back to Cycles or Eevee does not need a re-render to look
+       right - and switching to Filament does not leave a stale trace image
+       sitting over the Filament canvas. */
+    const traceCanvas = document.getElementById('render-preview-canvas');
+    const filCanvas = document.getElementById('render-filament-canvas');
+    if (traceCanvas && filCanvas) {
+      const isFil = engine === 'filament';
+      filCanvas.hidden = !isFil;
+      traceCanvas.hidden = isFil;
     }
   }
 
@@ -3092,6 +2177,10 @@
 
   function closeRenderEngineModal() {
     FECppEngine.stopActiveRender();
+    /* Filament holds a WebGL2 context and an animation loop of its own. Left
+       mounted with the dialog closed it would keep drawing to a canvas nobody
+       can see, on a phone, for as long as the page lives. */
+    FECppEngine.teardownFilamentPreview();
     const modal = document.getElementById('render-engine-modal');
     if (modal) modal.hidden = true;
   }
@@ -3280,122 +2369,6 @@
       if (outline) outline.visible = true;
     });
 
-    /* 5. Dope sheet / graph editor: scrub, drag keys, delete and duplicate */
-    const dopeCanvas = document.getElementById('anim-dopesheet-canvas');
-    if (dopeCanvas && !dopeCanvas.dataset.bound) {
-      dopeCanvas.dataset.bound = '1';
-      let scrubbing = false;
-      let keyDragging = false;
-
-      const scrubDope = ev => {
-        const rect = dopeCanvas.getBoundingClientRect();
-        const padL = 88, padR = 14;
-        const plotW = Math.max(40, rect.width - padL - padR);
-        const u = Math.max(0, Math.min(1, (ev.clientX - rect.left - padL) / plotW));
-        const startF = Number(window.timelineConfig?.startFrame || 0);
-        const endF = Math.max(startF + 1, Number(window.timelineConfig?.endFrame || 250));
-        const raw = Math.round(startF + u * (endF - startF));
-        const target = typeof window.snapTimelineFrame === 'function' ? window.snapTimelineFrame(raw, 6) : raw;
-        if (typeof window.setTimelineCurrentFrame === 'function') {
-          window.setTimelineCurrentFrame(target, { scrub: true, clampRange: true });
-        }
-      };
-
-      const dragKeyTo = ev => {
-        const m = FECppEngine.getAnimationCanvasMetrics();
-        if (!m || !FECppEngine.selectedKey) return;
-        const px = ev.clientX - m.rect.left;
-        const py = ev.clientY - m.rect.top;
-        const rawFrame = m.xToFrame(px);
-        const snapped = typeof window.snapTimelineFrame === 'function'
-          ? window.snapTimelineFrame(Math.round(rawFrame * 10) / 10, 6)
-          : Math.round(rawFrame);
-        let value;
-        if (FECppEngine.editorMode === 'graph' && FECppEngine._graphRange) {
-          const range = FECppEngine._graphRange;
-          const t = Math.max(0, Math.min(1, (py - m.padT) / m.plotH));
-          value = range.max - t * (range.max - range.min);
-        }
-        FECppEngine.updateKeyDrag(snapped, value);
-      };
-
-      /* A touch that starts on the graph may be either a scrub (horizontal) or a
-         scroll of the sheet (vertical). The wrapper is touch-action:pan-y, so the
-         browser owns vertical pans; we only start scrubbing once the gesture is
-         clearly horizontal. Starting on the first pointerdown used to swallow the
-         vertical drag, which left the sheet impossible to scroll after a tap. */
-      let pendingPointer = null;
-
-      const beginScrub = ev => {
-        scrubbing = true;
-        FECppEngine.selectedKey = null;
-        renderDopeSheetAndCurveCanvas();
-        scrubDope(ev);
-      };
-
-      dopeCanvas.addEventListener('pointerdown', ev => {
-        if (ev.pointerType === 'mouse' && ev.button !== 0) return;
-        const hit = FECppEngine.hitTestAnimationKey(ev.clientX, ev.clientY);
-        if (hit) {
-          keyDragging = true;
-          scrubbing = false;
-          pendingPointer = null;
-          FECppEngine.beginKeyDrag(hit);
-          try { dopeCanvas.setPointerCapture(ev.pointerId); } catch {}
-          ev.preventDefault();
-          return;
-        }
-        pendingPointer = { id: ev.pointerId, x: ev.clientX, y: ev.clientY, type: ev.pointerType };
-      });
-
-      window.addEventListener('pointermove', ev => {
-        if (keyDragging) { dragKeyTo(ev); return; }
-        if (pendingPointer && ev.pointerId === pendingPointer.id) {
-          const dx = Math.abs(ev.clientX - pendingPointer.x);
-          const dy = Math.abs(ev.clientY - pendingPointer.y);
-          if (dx < 4 && dy < 4) return;
-          if (dx > dy * 1.2) {
-            pendingPointer = null;
-            beginScrub(ev);
-          } else {
-            /* Vertical intent: hand the gesture back to the sheet. */
-            pendingPointer = null;
-          }
-          return;
-        }
-        if (scrubbing) scrubDope(ev);
-      });
-
-      const endDopePointer = () => {
-        pendingPointer = null;
-        if (keyDragging) {
-          keyDragging = false;
-          FECppEngine.endKeyDrag();
-          return;
-        }
-        if (!scrubbing) return;
-        scrubbing = false;
-        if (window.timelineConfig?._physicsDirty && typeof window.seekTimelinePhysics === 'function') {
-          window.seekTimelinePhysics(window.timelineConfig.currentFrame);
-        }
-      };
-      window.addEventListener('pointerup', endDopePointer);
-      window.addEventListener('pointercancel', endDopePointer);
-
-      window.addEventListener('keydown', ev => {
-        const sheet = document.getElementById('animation-sheet');
-        const open = sheet && !sheet.hidden && sheet.style.display !== 'none';
-        if (!open || !FECppEngine.selectedKey) return;
-        if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) return;
-        if (ev.key === 'Delete' || ev.key === 'Backspace') {
-          ev.preventDefault();
-          FECppEngine.deleteSelectedAnimationKey();
-        } else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'd') {
-          ev.preventDefault();
-          FECppEngine.duplicateSelectedAnimationKey();
-        }
-      });
-    }
 
     /* 6. Bind Sculpt/Paint strokes + C++ Touch Gesture + Mobile Double-Tap Focus on #canvas-core */
     const bindCoreViewportHooks = () => {

@@ -1189,3 +1189,112 @@ What was measured:
   `1260887 bytes, ABI v1, 338 exports`. `fe-cpp-engine.js` gained a `faces`
   kernel group so a stale artifact is named by the benchmark instead of silently
   losing the Object Mode wireframe.
+
+## Local change: the Animation Studio panel emptied, on purpose
+
+(`index.html`, `fe-cpp-engine.js`)
+
+The Animation Studio's bottom sheet had grown to 34 controls in one panel —
+twenty-five buttons, six dropdowns and three number fields — carrying a dope
+sheet, a curve graph editor, keying sets, curve and track-mode dropdowns, a
+simulation bake, onion skin, motion trails, a camera path, a motion clips bar
+and a duplicate copy of the timeline range. It is being rebuilt from the
+beginning, so everything inside it is gone rather than left half-alive: a
+control that silently does nothing is worse than no control, and a panel full
+of them is what made the studio hard to reason about.
+
+What the panel kept: its frame, its header, its title, its close button and its
+grab handle (still in `installSheetGrips`'s list, so it still drags). It says it
+is being rebuilt instead of opening to a blank box, which would read as a bug.
+
+**Three things did not live in the panel and did not go with it:**
+
+1. **Keying.** The transform panels' diamond buttons (`keyAxisChannel`) and the
+   timeline bar's insert-key button still write keyframes. `KEYING_SETS` and
+   `keyingSetChannels()` — how those buttons decide which channels to write —
+   stay, because keying is not the panel's.
+2. **The timeline.** Transport, scrubbing, the ruler, start/end frames, fps and
+   the snap toggle are the workspace's. The panel only ever held a duplicate of
+   the range fields, and removing that duplicate leaves the range with one home.
+3. **Animated glTF export.** It was the panel's own button, and `exportGLTF()`
+   — the Export panel's two buttons that were already there — passed no
+   `animations` to `buildGLB`/`buildGLTF`, so it wrote geometry only. Deleting
+   the panel's version would have meant the app could make animation and not
+   export it. The channels are sampled inside `exportGLTF()` now, into those
+   same two buttons. **No third button was added**, and a scene with no keys
+   exports exactly the bytes it exported before.
+
+What left the UI entirely: onion skin, motion trail, camera path, motion clips,
+simulation bake, track extrapolation. Their kernel entry points are untouched in
+the wasm (`fe_anim_apply_preset`, `fe_sim_bake_compress`, `fe_anim_bake_samples`
+and the rest), so the rebuilt studio can call them again without a kernel change.
+
+**What was measured:**
+
+- 1 175 lines out of `fe-cpp-engine.js` (the `Object.assign` block, the canvas
+  bindings, and the dead helpers only the panel used: `readAllKeys`,
+  `animationCanvasMetrics`, `CHANNEL_LABELS`, `CHANNEL_COLORS`,
+  `INTERP_LABELS`, `EXTRAP_LABELS`).
+- `refreshAnimationStudioUI()` and `renderDopeSheetAndCurveCanvas()` survive as
+  no-ops exported under their old names: nine keying call sites and the
+  `setTimelineCurrentFrame` wrapper ask for them, and a missing function there
+  throws in the middle of an insert.
+- `tests/animation-panel.test.mjs` rewritten (14 → 11 tests) to assert the shell
+  stays empty and that no element calls a removed method; `tests/animation-studio.test.mjs`
+  (7 tests) keeps its two kernel tests and re-points the other four at the wasm
+  directly, so the coverage that used to go through the UI did not leave with it.
+- 682 tests pass.
+
+## Local change: Filament is a render engine, not a studio
+
+(`index.html`, `fe-cpp-engine.js`)
+
+Filament arrived as a studio with a card on the home grid, which put an engine
+choice where users pick a workspace. It is now the third option in the Render
+Engine panel's dropdown, next to FE Cycles and FE Eevee — the same dropdown, the
+way Blender offers Cycles and EEVEE. The home card is gone.
+
+The separation it was built with is unchanged: its own runtime (3.5 MB, fetched
+on first use, not in the portable build), its own WebGL2 context, its own canvas
+(`#render-filament-canvas`) beside the trace canvas and never into it.
+`startStillRender()` returns into `renderFilamentPreview()` before anything
+touches the path tracer's buffers, and switching to any other engine calls
+`teardownFilamentPreview()` — a closed dialog left mounted would keep drawing to
+a canvas nobody can see, on a phone, for as long as the page lives.
+
+**What was measured:**
+
+- `syncRenderEngineEnabled()` shows the download note only for Filament, disables
+  samples and bounces with a reason that names Filament's own pipeline, and
+  swaps which of the two canvases is visible. Verified by driving the function
+  against a stub DOM: Filament selected hides the trace canvas and shows its
+  own; Cycles selected does the reverse.
+- The two failure paths were driven directly: a build without `render-filament.js`
+  returns 0 and says so; the offline build (`available()` false) returns 0 and
+  names the reason instead of hanging on a download it cannot make.
+- `tests/filament-engine.test.mjs` gained four tests: Filament is an option in
+  the dropdown and not a home card, the render branch returns rather than
+  falling through, the runtime is still never loaded at startup, and the offline
+  path explains itself.
+
+## Local fix: the home screen threw as it finished loading
+
+(`index.html`)
+
+`buildStudio()` removes the shading dropdown from Filament's screen — Filament
+has its own shading model, and the workspace dropdown writes to a scene this
+studio does not have — and then assigned to that removed element
+unconditionally two statements later:
+
+```
+TypeError: null is not an object (evaluating 'shadingSel.onchange=...')
+```
+
+The page is one long inline script, so the first uncaught error stops
+everything after it: the home grid, the studios, the mode select. The app did
+not look broken, it looked empty — which is what the device reported, with the
+boot banner catching the error and putting it on screen.
+
+The lookup is guarded now. A control a studio does not have is allowed to be
+absent; it is not allowed to be assumed. `tests/filament-engine.test.mjs`
+asserts the assignment sits inside the guard, not before it.

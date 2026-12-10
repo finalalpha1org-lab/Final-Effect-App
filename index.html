@@ -1822,6 +1822,14 @@ button,select,input{font:inherit;color:inherit}button,select{cursor:pointer}
 .install-app-btn{display:inline-flex;align-items:center;gap:6px;height:44px;padding:0 14px;border-radius:12px;background:linear-gradient(135deg,#4f46e5,#6366f1);border:1px solid #818cf8;color:#fff;font-size:12px;font-weight:700;box-shadow:0 6px 18px rgba(99,102,241,0.32);transition:transform .15s ease}
 .install-app-btn:active{transform:scale(0.96)}
 .anim-studio-wrap{display:flex;flex-direction:column;gap:10px;padding:2px 0 12px}
+/* The Animation Studio is an empty shell while it is rebuilt. The panel keeps
+   its frame, its header and its grab handle; everything inside is gone, so
+   nothing here can look half-finished or silently do nothing. */
+.anim-studio-empty{min-height:220px;align-items:center;justify-content:center}
+.anim-empty-state{display:flex;flex-direction:column;align-items:center;gap:8px;text-align:center;padding:26px 18px;color:#94a3b8}
+.anim-empty-state .anim-empty-icon{font-size:34px;line-height:1}
+.anim-empty-state strong{font-size:14px;font-weight:700;color:#e2e8f0}
+.anim-empty-state p{margin:0;font-size:12px;line-height:1.55;max-width:320px;color:#64748b}
 .anim-top-strip{display:flex;flex-wrap:wrap;align-items:center;gap:6px;background:#141824;border:1px solid #262c40;border-radius:10px;padding:8px 10px}
 .anim-target-pill{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:8px;background:#1c2133;border:1px solid #323a56;font-size:12px;font-weight:700;color:#e2e8f0}
 .anim-key-badge{font-size:10px;padding:2px 7px;border-radius:999px;background:rgba(245,158,11,0.18);border:1px solid rgba(245,158,11,0.45);color:#fbbf24;font-weight:700}
@@ -1858,6 +1866,10 @@ body.anim-graph-mode #anim-graph-channel{display:inline-flex}
 .render-preview-pane{display:flex;flex-direction:column;gap:10px;background:#090b10;border:1px solid #23283b;border-radius:12px;padding:10px;min-height:260px}
 .render-canvas-stage{flex:1;min-height:220px;max-height:56dvh;display:flex;align-items:center;justify-content:center;overflow:hidden;background:repeating-conic-gradient(#0d1018 0% 25%,#121622 0% 50%) 50%/18px 18px;border-radius:8px}
 #render-preview-canvas{max-width:100%;max-height:54dvh;width:auto;height:auto;border-radius:6px;box-shadow:0 10px 30px rgba(0,0,0,0.7)}
+#render-filament-canvas{max-width:100%;max-height:54dvh;width:auto;height:auto;border-radius:6px;box-shadow:0 10px 30px rgba(0,0,0,0.7);display:block}
+#render-filament-canvas[hidden]{display:none}
+.render-engine-note{margin:2px 0 0;font-size:10px;line-height:1.45;color:#fbbf24;grid-column:2}
+.render-engine-note[hidden]{display:none}
 .render-progress-track{height:6px;border-radius:999px;background:#1b2030;overflow:hidden}
 #render-progress-fill{height:100%;width:0%;background:linear-gradient(90deg,#6366f1,#38bdf8);transition:width .14s ease}
 .render-controls-pane{display:flex;flex-direction:column;gap:10px;overflow-y:auto}
@@ -3104,118 +3116,18 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
     <div class="animation-sheet-title">
       <span>🎬</span>
       <strong>Animation Studio</strong>
-      <small>Keyframes &amp; Curves</small>
+      <small>Being rebuilt</small>
     </div>
     <div class="animation-header-actions" style="display:flex;align-items:center;gap:6px;">
-      <button class="anim-btn" id="btn-anim-autokey" type="button" onclick="FECppEngine.toggleAutoKey()" title="Automatically key the active keying set when a transform drag ends">⏺ Auto-Key</button>
       <button class="btn animation-close" type="button" aria-label="Close Animation Studio" onclick="closeAnimationModal(event)">✕</button>
     </div>
   </header>
   <div id="animation-sheet-body">
-    <div class="anim-studio-wrap">
-      <div class="anim-top-strip">
-        <div class="anim-target-pill">
-          <span>🎯</span>
-          <span id="anim-active-target">Cube</span>
-          <span class="anim-key-badge" id="anim-key-count-badge">0 Keys</span>
-        </div>
-        <button class="anim-btn primary" type="button" onclick="FECppEngine.insertKeyframeForActive('locrotscale')">◆ + Key All</button>
-        <button class="anim-btn" type="button" onclick="FECppEngine.insertKeyframeForActive('loc')">+ Loc</button>
-        <button class="anim-btn" type="button" onclick="FECppEngine.insertKeyframeForActive('rot')">+ Rot</button>
-        <button class="anim-btn" type="button" onclick="FECppEngine.insertKeyframeForActive('scale')">+ Scale</button>
-        <button class="anim-btn danger" type="button" onclick="FECppEngine.deleteKeyframeAtCurrentFrame()" title="Delete Keyframe at Current Frame">🗑 Del Key</button>
-        <button class="anim-btn" type="button" onclick="FECppEngine.clearActiveObjectAnimation()" title="Clear All Keyframes on Selected Object">🧹 Clear</button>
-        <select class="anim-select" id="anim-interp-select" title="Curve interpolation — applies to the selected keyframe, or to the next one" onchange="FECppEngine.setAnimationInterpolation(this.value)">
-          <option value="0">Curve: Bezier Smooth</option>
-          <option value="1">Curve: Linear</option>
-          <option value="2">Curve: Step / Hold</option>
-          <option value="3">Curve: Ease In</option>
-          <option value="4">Curve: Ease Out</option>
-          <option value="5">Curve: Bounce</option>
-        </select>
-        <select class="anim-select" id="anim-extrap-select" title="Track Repeat Mode" onchange="FECppEngine.setTrackExtrapolation(this.value)">
-          <option value="0">Mode: Hold</option>
-          <option value="1">Mode: Loop Cycle</option>
-          <option value="2">Mode: Ping-Pong</option>
-        </select>
-      </div>
-      <div class="anim-top-strip anim-tools-strip">
-        <span class="anim-strip-label">Editor</span>
-        <select class="anim-select" id="anim-editor-mode" title="Switch between the dope sheet and the curve graph editor" onchange="FECppEngine.setAnimationEditorMode(this.value)">
-          <option value="dope">Dope Sheet</option>
-          <option value="graph">Graph Editor</option>
-        </select>
-        <select class="anim-select" id="anim-graph-channel" title="Curve shown by the graph editor" onchange="FECppEngine.setGraphChannel(this.value)">
-          <option value="0">Location X</option>
-          <option value="1">Location Y</option>
-          <option value="2">Location Z</option>
-          <option value="3">Rotation X°</option>
-          <option value="4">Rotation Y°</option>
-          <option value="5">Rotation Z°</option>
-          <option value="6">Scale X</option>
-          <option value="7">Scale Y</option>
-          <option value="8">Scale Z</option>
-          <option value="9">Lens FOV / Intensity</option>
-          <option value="10">Roughness</option>
-        </select>
-        <select class="anim-select" id="anim-keying-set" title="Channels written by Auto-Key and + Key All" onchange="FECppEngine.setKeyingSet(this.value)">
-          <option value="transform">Set: Full Transform</option>
-          <option value="location">Set: Location</option>
-          <option value="rotation">Set: Rotation</option>
-          <option value="scale">Set: Scale</option>
-          <option value="locrot">Set: Location + Rotation</option>
-          <option value="extra">Set: Lens / Light</option>
-          <option value="all">Set: All Channels</option>
-        </select>
-        <button class="anim-btn" id="anim-dup-btn" type="button" onclick="FECppEngine.duplicateSelectedAnimationKey()" title="Duplicate the selected key 10 frames later" disabled><i class="ico" data-ico="layers"></i>Duplicate</button>
-        <button class="anim-btn danger" id="anim-del-sel-btn" type="button" onclick="FECppEngine.deleteSelectedAnimationKey()" title="Delete the selected keyframe" disabled><i class="ico" data-ico="trash"></i>Delete Key</button>
-      </div>
-      <div class="anim-top-strip anim-tools-strip">
-        <span class="anim-strip-label">Simulation</span>
-        <button class="anim-btn" id="anim-bake-btn" type="button" onclick="FECppEngine.bakeSimulation()" title="Freeze the selected cloth or soft body simulation into keyed frames"><i class="ico" data-ico="snow"></i>Bake Simulation</button>
-        <button class="anim-btn" id="anim-clear-bake-btn" type="button" onclick="FECppEngine.clearSimulationBake()" title="Remove the baked simulation cache"><i class="ico" data-ico="eraser"></i>Clear Bake</button>
-        <span class="anim-status-chip" id="anim-bake-status">No simulation bake</span>
-        <span class="anim-strip-label">Motion</span>
-        <button class="anim-btn" id="anim-onion-toggle" type="button" onclick="FECppEngine.toggleOnionSkin()" aria-pressed="false" title="Show ghost poses before and after the current frame"><i class="ico" data-ico="layers"></i>Onion Skin</button>
-        <select class="anim-select" id="anim-onion-range" title="Ghost frames on each side of the playhead" onchange="FECppEngine.setOnionRange(this.value)">
-          <option value="1">±1 frame</option>
-          <option value="2" selected>±2 frames</option>
-          <option value="3">±3 frames</option>
-          <option value="5">±5 frames</option>
-        </select>
-        <button class="anim-btn" id="anim-trail-toggle" type="button" onclick="FECppEngine.toggleMotionTrail()" aria-pressed="false" title="Draw the motion path of the selected object"><i class="ico" data-ico="wave"></i>Motion Trail</button>
-        <button class="anim-btn" id="anim-camera-path-btn" type="button" onclick="FECppEngine.buildCameraPath()" title="Bake a smooth camera orbit around the selected object"><i class="ico" data-ico="camera"></i>Camera Path</button>
-        <button class="anim-btn primary" id="anim-export-gltf-btn" type="button" onclick="FECppEngine.exportAnimatedGLTF()" title="Export the scene with its animation tracks as glTF"><i class="ico" data-ico="download"></i>Export glTF</button>
-      </div>
-      <div class="anim-top-strip anim-tools-strip" id="anim-range-strip">
-        <span class="anim-strip-label">Timeline</span>
-        <label class="anim-range-field">Start
-          <input class="anim-range-input" id="anim-range-start" type="number" min="0" step="1" value="0"
-                 onchange="applyTimelineRange(this.value, document.getElementById('anim-range-end').value)">
-        </label>
-        <label class="anim-range-field">End
-          <input class="anim-range-input" id="anim-range-end" type="number" min="1" step="1" value="250"
-                 onchange="applyTimelineRange(document.getElementById('anim-range-start').value, this.value)">
-        </label>
-        <button class="anim-btn" id="anim-range-extend" type="button" onclick="extendTimelineRange(50)" title="Add 50 frames to the end of the timeline">+50</button>
-        <button class="anim-btn" id="anim-range-fit" type="button" onclick="fitTimelineRangeToKeys()" title="Size the timeline to the last keyframe">Fit to keys</button>
-        <button class="anim-btn" id="anim-loop-btn" type="button" onclick="toggleTimelineLoop()" aria-pressed="false" title="Off: playback stops on the end frame. On: playback loops inside the start–end range.">Loop: off</button>
-        <span class="anim-status-chip" id="anim-range-status">0 – 250</span>
-      </div>
-      <div id="anim-dopesheet-wrap" title="Tap or drag horizontally to scrub frames &amp; inspect animation curves">
-        <canvas id="anim-dopesheet-canvas"></canvas>
-      </div>
-      <div class="anim-presets-bar">
-        <span style="font-size:11px;font-weight:700;color:#818cf8;flex:none;margin-right:2px;">⚡ Motion clips:</span>
-        <button class="anim-preset-chip" type="button" onclick="FECppEngine.applyMotionPreset(0)">🔄 Turntable 360°</button>
-        <button class="anim-preset-chip" type="button" onclick="FECppEngine.applyMotionPreset(1)">☁️ Float Hover</button>
-        <button class="anim-preset-chip" type="button" onclick="FECppEngine.applyMotionPreset(2)">🏀 Squash & Bounce</button>
-        <button class="anim-preset-chip" type="button" onclick="FECppEngine.applyMotionPreset(3)">🕰 Pendulum</button>
-        <button class="anim-preset-chip" type="button" onclick="FECppEngine.applyMotionPreset(4)">🎥 Cinema Orbit</button>
-        <button class="anim-preset-chip" type="button" onclick="FECppEngine.applyMotionPreset(5)">💓 Pulse Scale</button>
-        <label style="display:inline-flex;align-items:center;gap:4px;font-size:11px;color:#94a3b8;flex:none;margin-left:6px;">
-          Amp <input type="range" id="anim-preset-amp" min="0.2" max="2.5" step="0.1" value="1.0" style="width:70px;">
-        </label>
+    <div class="anim-studio-wrap anim-studio-empty">
+      <div class="anim-empty-state">
+        <span class="anim-empty-icon" aria-hidden="true">🎬</span>
+        <strong>Animation Studio is being rebuilt</strong>
+        <p>The panel is empty on purpose. Keyframes, curves and the sheet are being built again from the beginning.</p>
       </div>
     </div>
   </div>
@@ -3240,6 +3152,9 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
       <div class="render-preview-pane">
         <div class="render-canvas-stage">
           <canvas id="render-preview-canvas" width="450" height="800"></canvas>
+          <!-- Filament draws on its own canvas, never into the trace target: the
+               two engines share the dialog, not the framebuffer. -->
+          <canvas id="render-filament-canvas" width="450" height="800" hidden></canvas>
         </div>
         <div class="render-progress-track"><div id="render-progress-fill"></div></div>
         <div id="render-progress-text" style="font-size:11px;color:#94a3b8;font-family:ui-monospace,monospace;">Ready to render</div>
@@ -3252,7 +3167,9 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
             <select class="anim-select" id="render-engine-select" onchange="FECppEngine.startStillRender()">
               <option value="cycles_cpp">⚡ FE Cycles (Path Tracer)</option>
               <option value="eevee_cpp">🚀 FE Eevee (WebGL + Post-FX)</option>
+              <option value="filament">🔆 Filament (Google PBR)</option>
             </select>
+            <p id="render-filament-note" class="render-engine-note" hidden>Filament runs its own engine on its own canvas. The first render downloads ~3.5 MB once; it is not in the portable build.</p>
           </div>
           <div class="render-row">
             <label for="render-aspect-select">Frame Aspect</label>
@@ -3986,7 +3903,6 @@ STUDIOS.filament = {
 
 const HOME_WORKSPACES = [
   { id: 'core', title: '3D Workspace', icon: '🧊', accent: '#6366f1', desc: 'Objects, scene and animation', locked: false },
-  { id: 'filament', title: 'Filament Studio', icon: '🔆', accent: '#f59e0b', desc: 'Optional PBR engine, separate from ours', locked: false },
   { id: 'landscape', title: 'Landscaping Studio', icon: '🏞️', accent: '#34d399', desc: 'Being rebuilt from scratch', locked: true },
   { id: 'video', title: 'Video Editor', icon: '🎬', accent: '#475569', desc: 'Video editing and timeline tools', locked: true },
   { id: 'vfx', title: 'VFX Studio', icon: '💥', accent: '#fb923c', desc: 'Particles, fire and smoke', locked: true },
@@ -4079,11 +3995,17 @@ HOME_WORKSPACES.forEach((item)=>{
   }
   
   // Wire Viewport Shading Dropdown
+  /* Filament's screen has its own shading model and the workspace dropdown was
+     removed from it two statements up, so this is null there. It used to be
+     dereferenced blind, which threw on every visit to that studio and took the
+     rest of buildStudio down with it - the panels below never wired. */
   const shadingSel = $('.shading-select', el);
-  shadingSel.onchange = (e) => {
-    emit('shading', { studio: id, shading: e.target.value });
-    FE.toast('Shading: ' + e.target.options[e.target.selectedIndex].text);
-  };
+  if (shadingSel) {
+    shadingSel.onchange = (e) => {
+      emit('shading', { studio: id, shading: e.target.value });
+      FE.toast('Shading: ' + e.target.options[e.target.selectedIndex].text);
+    };
+  }
 
   // Wire HDRI Popover Menu & Import
   /* The gear opens the viewport settings sheet; environment presets live there. */
@@ -4886,6 +4808,85 @@ function exportSummary(nodes, collected) {
   return parts.join(' · ');
 }
 
+/* glTF export, geometry and animation in one file.
+
+   These two buttons used to write geometry only: they passed no `animations`
+   to buildGLB/buildGLTF, so a keyed scene left the app as a still. The only
+   animated export lived in the Animation Studio's own button, which went away
+   with the studio's controls - which would have meant the app could make
+   animation and not export it.
+
+   So the tracks are sampled here instead, into the buttons that were already
+   there. buildGLB and buildGLTF both accept `options.animations`, and the only
+   thing the old path had that this did not is a `downloadBlob` call.
+
+   Sampling is skipped when nothing is keyed: a still scene exports exactly the
+   bytes it exported before, with no empty `animations` array in the file. */
+function buildAnimatedChannels(eng) {
+  const bridge = window.FECppEngine;
+  const W = window.FEWorkspaceExport;
+  if (!bridge?.ready || !W?.buildGLTF) return null;
+  if (bridge.exports.fe_anim_get_total_keyframes() === 0) return null;
+
+  const { nodes, objectNames } = workspaceExportNodes(eng);
+  if (!nodes.length) return null;
+  const cfg = window.timelineConfig || {};
+  const startF = Number(cfg.startFrame || 0);
+  const endF = Math.max(startF + 1, Number(cfg.endFrame || 250));
+  const fps = Math.max(1, Number(cfg.fps || 30));
+  const frameCount = Math.max(2, Math.round(endF - startF) + 1);
+
+  const entries = [];
+  for (const [objId, slot] of bridge.objectSlots.entries()) {
+    if (bridge.exports.fe_anim_get_keyframe_count(slot, 0xFFFFFFFF) === 0) continue;
+    const obj = bridge.resolveObjectById(objId);
+    if (!obj) continue;
+    const nodeName = objectNames.get(obj);
+    if (!nodeName) continue;
+    entries.push({ slot, nodeName });
+  }
+  if (!entries.length) return null;
+
+  const channels = [];
+  const DEG = Math.PI / 180;
+  for (const { slot, nodeName } of entries) {
+    bridge.exports.fe_arena_reset();
+    const cap = frameCount * 11;
+    const ptr = bridge.exports.fe_malloc(cap * 4);
+    const n = bridge.exports.fe_anim_sample_object(slot, startF, endF, frameCount, ptr, cap);
+    if (!n) continue;
+    const v = new Float32Array(bridge.memory.buffer, ptr, n * 11).slice();
+
+    const times = new Float32Array(n);
+    const positions = new Float32Array(n * 3);
+    const quaternions = new Float32Array(n * 4);
+    const scales = new Float32Array(n * 3);
+    const euler = new THREE.Euler();
+    const quat = new THREE.Quaternion();
+    for (let i = 0; i < n; i++) {
+      times[i] = i / fps;
+      const b = i * 11;
+      positions[i * 3] = v[b];
+      positions[i * 3 + 1] = v[b + 1];
+      positions[i * 3 + 2] = v[b + 2];
+      euler.set(v[b + 3] * DEG, v[b + 4] * DEG, v[b + 5] * DEG, 'XYZ');
+      quat.setFromEuler(euler);
+      quaternions[i * 4] = quat.x;
+      quaternions[i * 4 + 1] = quat.y;
+      quaternions[i * 4 + 2] = quat.z;
+      quaternions[i * 4 + 3] = quat.w;
+      scales[i * 3] = Math.max(0.01, v[b + 6]);
+      scales[i * 3 + 1] = Math.max(0.01, v[b + 7]);
+      scales[i * 3 + 2] = Math.max(0.01, v[b + 8]);
+    }
+    channels.push({ node: nodeName, path: 'translation', times, values: positions });
+    channels.push({ node: nodeName, path: 'rotation', times, values: quaternions });
+    channels.push({ node: nodeName, path: 'scale', times, values: scales });
+  }
+  if (!channels.length) return null;
+  return [{ name: 'FinalEffectAnimation', channels }];
+}
+
 function exportGLTF(isBinary = true) {
   try {
     const eng = FE.engines?.core;
@@ -4898,17 +4899,24 @@ function exportGLTF(isBinary = true) {
     if (!nodes.length) throw new Error('Nothing to export yet — the workspace has no renderable mesh.');
 
     const summary = exportSummary(nodes, collected);
+    const animations = buildAnimatedChannels(eng);
+    const opts = { sceneName: '3D Workspace' };
+    if (animations) opts.animations = animations;
+    const animNote = animations
+      ? `, ${animations[0].channels.length} animated channels`
+      : '';
+
     const name = isBinary ? 'FinalEffect-Workspace.glb' : 'FinalEffect-Workspace.gltf';
     if (isBinary) {
-      const bytes = W.buildGLB(nodes, { sceneName: '3D Workspace' });
+      const bytes = W.buildGLB(nodes, opts);
       downloadBlob(new Blob([bytes], { type: 'model/gltf-binary' }), name);
     } else {
-      const json = W.buildGLTF(nodes, { sceneName: '3D Workspace' });
+      const json = W.buildGLTF(nodes, opts);
       downloadBlob(new Blob([JSON.stringify(json, null, 2)], { type: 'model/gltf+json' }), name);
     }
     const note = collected.warnings.length ? ` (${collected.warnings[0]})` : '';
-    setExportStatus(`Exported ${name} — ${summary}${note}`);
-    FE.toast(`Exported ${name} — ${summary}`);
+    setExportStatus(`Exported ${name} — ${summary}${animNote}${note}`);
+    FE.toast(`Exported ${name} — ${summary}${animNote}`);
     setTimeout(closeExportModal, 1400);
   } catch (err) {
     console.error('glTF export failed:', err);
