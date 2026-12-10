@@ -100,8 +100,15 @@ static inline float _mm_cvtss_f32(__m128 a) { return a.v; }
 static inline __m128 _mm_sqrt_ss(__m128 a) { __m128 r = { __builtin_sqrtf(a.v) }; return r; }
 #endif
 `);
+  /* Included twice on purpose: the MSVC implementations sit below the wasm
+     section, and they used to sit *below* the include guard's #endif as well,
+     so any translation unit that saw this header twice got a redefinition of
+     every hardware_* function. g++ hides that here because the whole branch is
+     compiled out on a non-MSVC target, which is exactly why it went unnoticed
+     until windows-latest built it. */
   writeFileSync(join(dir, 'check.cpp'), `
 #define _MSC_VER 1938
+#include "fe_portable.hpp"
 #include "fe_portable.hpp"
 #include <stdio.h>
 #include <math.h>

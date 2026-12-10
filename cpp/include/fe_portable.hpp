@@ -40,7 +40,46 @@ namespace fe {
 /* ---- bit-level reinterpretation ----------------------------------------- */
 
 /* memcpy into a same-sized object: the one form the optimiser always folds to
- * a register move, and the only one that is defined behaviour for a type pun. */
+ * a register move, and the only one that is defined behaviour for a type pun.
+ *
+ * The MSVC branch cannot use __builtin_memcpy - MSVC has no such thing - and it
+ * must not reach for ::memcpy either: this header is also compiled freestanding
+ * for wasm. std::bit_cast is C++20 and header-only, so it costs nothing there. */
+#if FE_COMPILER_MSVC
+/* A byte copy through unsigned char is what memcpy does and what the type pun
+   is allowed to be; cl folds the four-byte loop to a single register move at
+   /O2, so this costs nothing against the builtin it replaces. Written out
+   rather than calling ::memcpy because this header is also compiled
+   freestanding for wasm, where there is no C runtime to call. */
+inline uint32_t float_bits(float value) {
+  uint32_t bits = 0;
+  const unsigned char* from = reinterpret_cast<const unsigned char*>(&value);
+  unsigned char* to = reinterpret_cast<unsigned char*>(&bits);
+  for (unsigned i = 0; i < sizeof(bits); ++i) to[i] = from[i];
+  return bits;
+}
+inline float bits_float(uint32_t bits) {
+  float value = 0.0f;
+  const unsigned char* from = reinterpret_cast<const unsigned char*>(&bits);
+  unsigned char* to = reinterpret_cast<unsigned char*>(&value);
+  for (unsigned i = 0; i < sizeof(value); ++i) to[i] = from[i];
+  return value;
+}
+inline uint64_t double_bits(double value) {
+  uint64_t bits = 0;
+  const unsigned char* from = reinterpret_cast<const unsigned char*>(&value);
+  unsigned char* to = reinterpret_cast<unsigned char*>(&bits);
+  for (unsigned i = 0; i < sizeof(bits); ++i) to[i] = from[i];
+  return bits;
+}
+inline double bits_double(uint64_t bits) {
+  double value = 0.0;
+  const unsigned char* from = reinterpret_cast<const unsigned char*>(&bits);
+  unsigned char* to = reinterpret_cast<unsigned char*>(&value);
+  for (unsigned i = 0; i < sizeof(value); ++i) to[i] = from[i];
+  return value;
+}
+#else
 inline uint32_t float_bits(float value) {
   uint32_t bits = 0;
   __builtin_memcpy(&bits, &value, sizeof(bits));
@@ -61,6 +100,7 @@ inline double bits_double(uint64_t bits) {
   __builtin_memcpy(&value, &bits, sizeof(value));
   return value;
 }
+#endif
 
 /* ---- scalar float intrinsics -------------------------------------------- */
 
@@ -121,9 +161,6 @@ inline double nan() { return bits_double(kDoubleQnanBits); }
  * file even for the target-specific pair. */
 
 } // namespace fe
-
-#endif /* FE_PORTABLE_HPP */
-
 #if FE_COMPILER_MSVC
 /* -------------------------------------------------------------------------
  * MSVC
@@ -177,3 +214,5 @@ inline bool isfinitef(float x) {
 
 } // namespace fe
 #endif /* FE_COMPILER_MSVC */
+
+#endif /* FE_PORTABLE_HPP */
