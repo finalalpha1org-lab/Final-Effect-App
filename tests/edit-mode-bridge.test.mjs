@@ -438,8 +438,11 @@ test("one button in the main toolbar opens the edit tools, and they reach the ke
   assert.equal(elementFor('edit-category-bar').hidden, false, 'the categories live inside that panel');
 
   const tools = elementFor('edit-sheet-tools');
-  assert.equal(tools.children.length, 12, 'the Select sub-toolbar lists its twelve tools');
-  const all = tools.children.find((button) => button.dataset.editCommand === 'all');
+  /* Buttons, not children: the row also carries hairlines between tool groups,
+     which are not tools and must not be counted as one. */
+  const toolButtons = () => [...tools.children].filter((child) => child.dataset && child.dataset.editCommand);
+  assert.equal(toolButtons().length, 12, 'the Select sub-toolbar lists its twelve tools');
+  const all = toolButtons().find((button) => button.dataset.editCommand === 'all');
   assert.ok(all, 'the Select sub-toolbar has an All button');
   all.click();
   assert.equal(exp.fe_edit_sel_count(), exp.fe_edit_vert_count(), 'the All button did not reach the kernel');
@@ -449,18 +452,18 @@ test("one button in the main toolbar opens the edit tools, and they reach the ke
   assert.ok(mesh, 'the Mesh category button is missing from the shipped panel');
   mesh.click();
   assert.equal(EditMode.state.category, 'mesh');
-  assert.equal(elementFor('edit-sheet-tools').children.length, 15, 'the Mesh sub-toolbar replaced the Select one');
+  assert.equal(toolButtons().length, 15, 'the Mesh sub-toolbar replaced the Select one');
 
   /* The amount slider belongs to the tool, not to the panel: it appears for
      Extrude and disappears for Poke. */
   EditMode.setMode('face');
   const meshTools = elementFor('edit-sheet-tools');
-  meshTools.children.find((button) => button.dataset.editCommand === 'extrude').click();
+  [...meshTools.children].find((button) => button.dataset && button.dataset.editCommand === 'extrude').click();
   assert.equal(elementFor('edit-amount-row').hidden, false, 'Extrude needs its distance slider');
   assert.ok(exp.fe_edit_tri_count() > 12, 'Extrude did not change the mesh');
 
   const before = exp.fe_edit_tri_count();
-  meshTools.children.find((button) => button.dataset.editCommand === 'poke').click();
+  [...meshTools.children].find((button) => button.dataset && button.dataset.editCommand === 'poke').click();
   assert.ok(exp.fe_edit_tri_count() > before, 'Poke did not split the selected faces');
   assert.equal(elementFor('edit-amount-row').hidden, true, 'Poke has no amount to set');
 
@@ -517,7 +520,22 @@ test('Edit Mode is entered from the mode dropdown and nowhere else', () => {
   assert.match(sheetCss, /border-radius: 14px/, 'and it has its own rounded shape');
   /* A hard ceiling, in viewport units and in pixels: the panel is a strip of
      tools at the bottom of the screen and may never grow into the model. */
-  assert.match(sheetCss, /max-height: min\(34dvh, 280px\)/, 'the panel has a hard maximum height');
+  assert.match(sheetCss, /max-height: min\(58dvh, 460px\)/, 'the panel has a hard maximum height');
+
+  /* The panel does not scroll as a whole any more. It used to, and the grip and
+     the pinned category row both stuck at top:0 and slid over one another -
+     which is exactly what the sliced labels in the report were. The body takes
+     the scroll; the grip and the head stay put. */
+  const bodyStart = html.indexOf('#edit-sheet-body {');
+  assert.ok(bodyStart > 0, 'the sheet needs a body that scrolls instead of the sheet');
+  const bodyCss = html.slice(bodyStart, bodyStart + 600);
+  assert.match(bodyCss, /overflow-y: auto/, 'the body is what scrolls');
+  assert.match(bodyCss, /min-height: 0/, 'and it may shrink below its content, or it pushes the fixed rows out');
+  assert.match(bodyCss, /flex: 1 1 auto/, 'it takes the height the fixed rows leave');
+  /* and the head it sits under is no longer sticky at the same offset as the grip */
+  const headCss = html.slice(html.indexOf('.edit-sheet-head {'), html.indexOf('.edit-sheet-head {') + 400);
+  assert.ok(!/position: sticky/.test(headCss), 'the head no longer competes with the grip for top:0');
+  assert.match(headCss, /flex: none/, 'the category row may not be squeezed by the sheet');
 
   /* The settings inside it read top to bottom: one label, one control across
      the full width. Side by side they left the right half of every row empty. */
@@ -744,4 +762,60 @@ test('both controls exist in the sheet and are wired to the kernel', () => {
   assert.match(bridge, /fe_edit_set_display_angle\(/);
   /* Applied on entry, so a session does not depend on the user touching them. */
   assert.match(bridge, /applyPivot\(\);[\s\S]{0,40}applyDisplayAngle\(\);/);
+});
+
+/* The report that started this: "every tool is broken and overlapping, the
+   panel cannot be adjusted, and there is no order to the tools". The panel's
+   rows were squeezed into each other because the rule that was supposed to
+   prevent it named an id the element does not have. */
+test('the sheet is laid out so nothing overlaps and the panel can be resized', () => {
+  const html = readFileSync('index.html', 'utf8');
+
+  /* The dead selector, and the class that replaced it. */
+  assert.ok(!html.includes('#edit-sheet-head {'), 'the id-based selector must not come back: no element has that id');
+  assert.ok(html.includes('<nav class="edit-sheet-head" id="edit-category-bar"'), 'the head is a class, so its rules must be too');
+
+  /* No child of the sheet may be compressed. Every row keeps its height and the
+     body scrolls instead. */
+  const sheetCss = html.slice(html.indexOf('#edit-sheet {'), html.indexOf('.edit-sheet-row {'));
+  assert.match(sheetCss, /#edit-sheet > \* \{ flex: none; \}/, 'rows may not be squeezed into each other');
+  assert.match(sheetCss, /#edit-sheet > #edit-sheet-body \{ flex: 1 1 auto; \}/, 'except the one that takes the leftover height');
+
+  /* The grip has a real range: up to the ceiling and down to a floor. A drag
+     that could only ever go up is the "cannot adjust the panel" complaint. */
+  const grip = html.slice(html.indexOf('FE-SHEET-GRIP'));
+  assert.match(grip, /function floorFor/, 'the handle needs a floor to pull down to');
+  assert.match(grip, /const floor = floorFor\(drag\.sheet, drag\.natural\);/, 'and the drag must use it');
+  assert.match(grip, /SHEET_CEILING = \{ 'edit-sheet': 0\.62 \}/, 'the ceiling matches the stylesheet');
+  /* It is raised above the resting height, or the handle has nowhere to travel. */
+  assert.match(grip, /Math\.max\(Math\.round\(viewHeight\(\) \* cap\), natural \+ 90\)/);
+});
+
+test('the settings rows follow the tool instead of sitting there for every tool', () => {
+  const bridge = readFileSync('edit-mode.js', 'utf8');
+  /* Fill and Delete have no axis and no pivot; a row that changes nothing for
+     them is the "UI sits there for no reason" part of the report. */
+  assert.match(bridge, /const AXIS_TOOLS = new Set\(\[[^\]]*'move'[^\]]*\]\)/);
+  assert.match(bridge, /axisRow\.hidden = !AXIS_TOOLS\.has\(state\.tool\)/);
+  assert.match(bridge, /pivotRow\.hidden = state\.category !== 'transform'/);
+});
+
+test('the tool rows are ordered in groups, and every tool still renders', () => {
+  const bridge = readFileSync('edit-mode.js', 'utf8');
+
+  /* Every tool that exists must appear in some group, and every id in a group
+     must be a real tool - a typo would silently sort a tool to the end. */
+  const toolsBlock = bridge.slice(bridge.indexOf('const TOOLS = ['), bridge.indexOf('const BY_ID'));
+  const ids = [...toolsBlock.matchAll(/\{ id: '([a-z]+)'/g)].map((m) => m[1]);
+  const groupsBlock = bridge.slice(bridge.indexOf('const TOOL_GROUPS'), bridge.indexOf('const state = {'));
+  const grouped = [...groupsBlock.matchAll(/'([a-z]+)'/g)].map((m) => m[1]);
+  const ungrouped = ids.filter((id) => !grouped.includes(id));
+  assert.deepEqual(ungrouped, [], `these tools have no group and would sort to the end: ${ungrouped}`);
+  const ghosts = grouped.filter((id) => !ids.includes(id));
+  assert.deepEqual(ghosts, [], `the groups name tools that do not exist: ${ghosts}`);
+
+  /* And the divider is a hairline, not a tool. */
+  assert.match(bridge, /edit-tool-sep/, 'groups are separated visually');
+  const html = readFileSync('index.html', 'utf8');
+  assert.match(html, /\.edit-tool-sep \{[^}]*width: 1px/, 'the separator is a hairline');
 });

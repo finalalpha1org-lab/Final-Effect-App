@@ -1965,18 +1965,48 @@ body.anim-graph-mode #anim-graph-channel{display:inline-flex}
    hard maximum, and it is the same number the grab handle stops at
    (SHEET_CEILING in the grip controller), so dragging the panel up cannot bury
    the model either. The body scrolls; the head does not. */
-#edit-sheet { max-height: min(34dvh, 280px); }
-#edit-sheet-tools { max-height: min(26dvh, 210px); overflow-y: auto; }
+/* The sheet itself does not scroll. Its height is spent on three fixed things -
+   the grip, the category row, and the settings at the bottom - and the body
+   between them takes whatever is left and scrolls inside it. `min-height: 0` on
+   that body is what lets a flex child actually shrink below its content; without
+   it the body pushes the fixed rows out of the panel instead of scrolling. */
+#edit-sheet {
+  max-height: min(58dvh, 460px);
+  overflow: hidden;
+}
+#edit-sheet-body {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+#edit-sheet-body::-webkit-scrollbar { display: none; }
+#edit-sheet-tools { flex: none; }
 /* The category row and Done stay put while the body under them scrolls: the one
    button that leaves the mode must not be the thing that scrolled away. */
-#edit-sheet-head {
+/* This selector used to be an ID, and the element it names carries the class
+   only (#edit-category-bar). Every rule in it was therefore dead, and the one
+   that mattered was `flex: none`: without it the category row was a shrinkable
+   flex item in a 250px-tall sheet, so it, the mode row and the tool row all
+   compressed into each other and every label was sliced in half. It no longer
+   scrolls with anything, so it is not sticky either - it is simply the second
+   fixed row of the panel, under the grip. */
+.edit-sheet-head {
   flex: none;
-  position: sticky;
-  top: 0;
-  z-index: 2;
+  position: relative;
+  z-index: 3;
   background: rgba(17, 20, 28, 0.98);
   border-radius: 14px 14px 0 0;
 }
+/* Nothing in the sheet may be squeezed: a row that is too tall for the space
+   scrolls, it does not collapse into its neighbour. The body is the one
+   exception - taking the leftover height is its whole job. */
+#edit-sheet > * { flex: none; }
+#edit-sheet > #edit-sheet-body { flex: 1 1 auto; }
 /* Rows that carry a label and a control read as settings, and a setting is a
    stack: label above, control across the full width. Side by side they left the
    right-hand half of every row empty and squeezed a slider into a 60px slice. */
@@ -2075,6 +2105,15 @@ body.anim-graph-mode #anim-graph-channel{display:inline-flex}
   padding-bottom: 2px;
 }
 #edit-sheet-tools::-webkit-scrollbar { display: none; }
+/* A hairline between tool groups: selection is not the same job as growing a
+   selection, and Extrude is not the same job as Delete. */
+.edit-tool-sep {
+  flex: none;
+  width: 1px;
+  height: 18px;
+  background: #2a2f42;
+  margin: 0 1px;
+}
 .edit-tool {
   flex: none;
   display: inline-flex;
@@ -2118,6 +2157,22 @@ body.anim-graph-mode #anim-graph-channel{display:inline-flex}
   padding: 6px 8px;
   font-size: 11px;
 }
+/* Pivot and the edge angle are two settings, not one wide row of five things.
+   Side by side they needed about 380px and a phone gives the sheet 320, so the
+   angle's readout was squeezed out of the panel entirely. Two short lines: a
+   label, then its control across the rest of the width. */
+#edit-pivot-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 5px 8px;
+  padding: 4px 0 2px;
+  border-top: 1px solid #23283a;
+}
+#edit-pivot-row > label { min-width: 0; white-space: nowrap; }
+#edit-pivot-row > select { grid-column: 2 / -1; width: 100%; min-width: 0; }
+#edit-pivot-row > input[type="range"] { min-width: 0; width: 100%; }
+#edit-pivot-row > output { min-width: 42px; text-align: right; }
 .edit-sheet-row .tool { padding: 6px 10px; font-size: 11px; }
 .edit-sheet-row input[type="number"] {
   flex: 1;
@@ -2154,7 +2209,9 @@ body.anim-graph-mode #anim-graph-channel{display:inline-flex}
 .sheet-grip {
   flex: none;
   /* Sticky, because two of these panels scroll as a whole: the handle must not
-     ride off the top of the screen with the content it is holding. */
+     ride off the top of the screen with the content it is holding. It is only
+     ever the first sticky thing in a sheet - the edit panel's category row sits
+     below it and pins under it rather than over it. */
   position: sticky;
   top: 0;
   display: flex;
@@ -2252,7 +2309,10 @@ body.anim-graph-mode #anim-graph-channel{display:inline-flex}
     left: 6px;
     right: 6px;
     bottom: calc(var(--tb) + var(--sb) + 6px);
-    max-height: min(56dvh, 250px);
+    /* 250px was not enough for the grip, the categories, a tool row and the
+       settings, so the rows compressed into each other. The ceiling is about
+       half the screen now; the body scrolls, the fixed rows do not move. */
+    max-height: min(62dvh, 430px);
     padding: 6px 8px 6px;
     gap: 4px;
   }
@@ -3774,6 +3834,11 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
         <button class="tool edit-done" type="button" id="edit-done"><i class="ico" data-ico="check"></i><span>Done</span></button>
         <button class="panel-close" type="button" id="edit-sheet-close" aria-label="Hide edit tools"><i class="ico" data-ico="close"></i></button>
       </nav>
+      <!-- The sheet does not scroll as a whole: the handle and the category row
+           are fixed, and everything from the mode row down takes the scroll.
+           Otherwise the grip and the pinned head both stick at top:0 and slide
+           over one another as the panel scrolls. -->
+      <div id="edit-sheet-body">
       <!-- What a tap, a box or a circle is allowed to take. It sits directly
            above the Select tools because it applies to all of them, and it is
            the only selector: with Vertices on, a box dragged across the whole
@@ -3834,6 +3899,7 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
         <button class="tool" type="button" id="edit-exact-apply"><i class="ico" data-ico="check"></i><span>Apply</span></button>
       </div>
       <p class="edit-hint" id="edit-hint"></p>
+      </div>
     </div>
 
     <nav class="toolbar" id="bottom-toolbar"></nav>
@@ -7348,8 +7414,10 @@ window.addEventListener('DOMContentLoaded', () => {
   /* Some panels are a strip of tools rather than a workspace: dragged open they
      stop at a hard ceiling and leave the model on screen, which is what the
      panel at the bottom of Edit Mode has to do. Kept in step with the sheet's
-     own max-height in the stylesheet. */
-  const SHEET_CEILING = { 'edit-sheet': 0.34 };
+     own max-height in the stylesheet - it was 0.34 when the sheet was allowed
+     280px, and the handle then had almost no travel, which read as a panel that
+     would not resize at all. */
+  const SHEET_CEILING = { 'edit-sheet': 0.62 };
   /* The transform cards only need enough travel to lift their rows off the
      model, so they are given a fixed headroom rather than a share of the
      screen: "a little higher", not a full-screen sheet. */
@@ -7392,12 +7460,24 @@ window.addEventListener('DOMContentLoaded', () => {
 
   /* How tall this sheet is allowed to get. A capped sheet still has to open
      wider than it rests, or the handle would do nothing at all. */
+  /* A capped sheet is measured at its cap, not at the height its contents want,
+     so `natural` and the ceiling are nearly the same number and the handle has
+     almost nowhere to go - which is what "the panel will not resize" means. The
+     ceiling therefore always adds real travel on top of whatever was measured. */
   function ceilingFor(sheet, natural) {
     const headroom = SHEET_HEADROOM[sheet.id];
     if (headroom) return Math.min(tallHeight(), natural + headroom);
     const cap = SHEET_CEILING[sheet.id];
     if (!cap) return Math.max(tallHeight(), natural + 80);
-    return Math.max(Math.round(viewHeight() * cap), natural);
+    return Math.max(Math.round(viewHeight() * cap), natural + 90);
+  }
+
+  /* How far down the handle may pull a sheet. Without a floor the panel could
+     only ever be made taller, because the drag clamped at its resting height -
+     the handle moved, the panel did not follow. */
+  function floorFor(sheet, natural) {
+    if (!SHEET_CEILING[sheet.id]) return natural;
+    return Math.max(96, Math.min(natural, Math.round(natural * 0.45)));
   }
 
   function paint(sheet, height) {
@@ -7440,7 +7520,8 @@ window.addEventListener('DOMContentLoaded', () => {
     const dy = event.clientY - drag.startY;
     drag.moved = Math.max(drag.moved, Math.abs(dy));
     const ceiling = ceilingFor(drag.sheet, drag.natural);
-    drag.height = Math.min(ceiling, Math.max(drag.natural, drag.startHeight - dy));
+    const floor = floorFor(drag.sheet, drag.natural);
+    drag.height = Math.min(ceiling, Math.max(floor, drag.startHeight - dy));
     paint(drag.sheet, Math.round(drag.height));
     event.preventDefault();
   }, { passive: false });
@@ -7452,8 +7533,12 @@ window.addEventListener('DOMContentLoaded', () => {
     drag = null;
     sheet.classList.remove('sheet-dragging');
     const ceiling = ceilingFor(sheet, natural);
+    const floor = floorFor(sheet, natural);
     const expanded = moved < 6 ? !sheet.classList.contains('sheet-expanded') : height > (natural + ceiling) / 2;
-    settle(sheet, expanded ? ceiling : natural, expanded);
+    /* Dragged below its resting height and left there: stay there, so the panel
+       can be got out of the way over a model without being closed. */
+    const target = expanded ? ceiling : (moved >= 6 && height < natural ? Math.max(floor, height) : natural);
+    settle(sheet, target, expanded);
   }
 
   document.addEventListener('pointerup', release);

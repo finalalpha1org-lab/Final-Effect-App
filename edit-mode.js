@@ -89,6 +89,39 @@
 
   const BY_ID = new Map(TOOLS.map((tool) => [tool.id, tool]));
 
+  /* Tools whose result depends on the locked axis. Move, rotate and scale lock
+     it during the drag; the rest pass it to the kernel. `mirror`, `bisect` and
+     `symmetrize` carry their own axis picker in the amount row instead. */
+  const AXIS_TOOLS = new Set(['move', 'rotate', 'scale', 'shear', 'bend', 'align']);
+
+  /* What belongs beside what in each category's row, in order. Ids missing from
+     a group still render, at the end of the row, so a new tool can never
+     disappear for want of an entry here. */
+  const TOOL_GROUPS = {
+    select: [
+      ['pick', 'box', 'circle'],
+      ['all', 'none', 'invert'],
+      ['linked', 'more', 'less', 'similar', 'random', 'loop']
+    ],
+    transform: [
+      ['move', 'rotate', 'scale'],
+      ['shrink', 'slide', 'shear', 'sphere', 'bend', 'randomize'],
+      ['align', 'mirror', 'exact']
+    ],
+    mesh: [
+      ['extrude', 'inset', 'bevel'],
+      ['subdivide', 'poke', 'duplicate'],
+      ['fill', 'bridge', 'split'],
+      ['merge', 'weld', 'collapse'],
+      ['bisect', 'symmetrize', 'delete']
+    ],
+    normals: [
+      ['recalc', 'flip'],
+      ['smooth', 'flat'],
+      ['sharp', 'seam']
+    ]
+  };
+
   const state = {
     active: false,
     /* The wireframe's line list, kept between frames (see refreshOverlay). */
@@ -2200,10 +2233,25 @@
     const category = CATEGORIES.find((cat) => cat.id === state.category) || CATEGORIES[0];
     if (title) title.textContent = category.label;
     const tools = TOOLS.filter((tool) => tool.cat === category.id);
-    body.innerHTML = tools.map((tool) => `
+    /* Tools are rendered in the order the array gives them, with a hairline
+       between groups: picking is not the same job as growing a selection, and
+       Extrude is not the same job as Delete. One flat row of every command made
+       the eye do that sorting by itself on every screen. */
+    const groups = TOOL_GROUPS[category.id] || [];
+    const groupOf = (id) => {
+      const at = groups.findIndex((group) => group.includes(id));
+      return at < 0 ? -1 : at;
+    };
+    body.innerHTML = tools.map((tool, index) => {
+      const group = groupOf(tool.id);
+      const previous = index > 0 ? groupOf(tools[index - 1].id) : group;
+      const divider = index > 0 && group !== -1 && group !== previous
+        ? '<span class="edit-tool-sep" aria-hidden="true"></span>' : '';
+      return `${divider}
       <button class="edit-tool${tool.id === state.tool ? ' on' : ''}" type="button" data-edit-command="${tool.id}" title="${tool.hint || tool.label}">
         <i class="ico" data-ico="${tool.icon}"></i><span>${tool.label}</span>
-      </button>`).join('');
+      </button>`;
+    }).join('');
     body.querySelectorAll('[data-edit-command]').forEach((button) => {
       button.onclick = () => runTool(button.dataset.editCommand);
     });
@@ -2271,6 +2319,16 @@
     if (prop) { prop.classList.toggle('on', state.propEnabled); prop.setAttribute('aria-pressed', String(state.propEnabled)); }
     const propRow = byId('edit-prop-row');
     if (propRow) propRow.hidden = !state.propEnabled;
+    /* The axis row is a setting of the tool, not of the panel: Fill and
+       Subdivide have no axis to lock, so leaving the control on screen for them
+       was a row of chrome that changed nothing. */
+    const axisRow = byId('edit-axis-row');
+    if (axisRow) axisRow.hidden = !AXIS_TOOLS.has(state.tool);
+    /* Pivot decides what rotate and scale turn about, and the edge angle
+       decides which edges are drawn. Neither has anything to say about Fill or
+       Delete, so the row follows the tool the same way. */
+    const pivotRow = byId('edit-pivot-row');
+    if (pivotRow) pivotRow.hidden = state.category !== 'transform' && state.tool !== 'extrude';
     const propRadius = byId('edit-prop-radius');
     if (propRadius) {
       propRadius.value = String(state.propRadius);

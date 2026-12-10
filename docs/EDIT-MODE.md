@@ -429,3 +429,47 @@ touching the controls first, and both are exposed as `FEEditMode.setPivot()` /
 - `tests/edit-mode-bridge.test.mjs` — drives `edit-mode.js` against the real
   kernel with a stub three.js: upload, tool calls, geometry write-back, flat
   shading, undo, and the canonical mesh coming back on exit.
+
+## The panel's own layout
+
+The sheet is a flex column with a fixed bottom edge, so every direct child of
+it is a flex item, and a flex item shrinks by default. The rule that prevented
+that named `#edit-sheet-head`; the element carries the class `edit-sheet-head`
+and the id `edit-category-bar`. No element ever had the id, so the rule was
+dead and the category row, the mode row and the tool row all compressed until
+their labels were cut in half.
+
+The arrangement now:
+
+| Row | Scrolls? | Notes |
+| --- | --- | --- |
+| `.sheet-grip` | no | first child, the handle |
+| `.edit-sheet-head` | no | categories, See through, Snap, Done |
+| `#edit-sheet-body` | **yes** | everything else, `flex: 1 1 auto; min-height: 0` |
+
+`min-height: 0` is the part that is easy to leave out: without it a flex child
+refuses to shrink below its content and pushes the fixed rows out of the panel
+rather than scrolling, which looks like a panel that grew a tail.
+
+Rows appear when they apply to the selected tool:
+
+| Row | Tools it appears for |
+| --- | --- |
+| amount slider | whichever tool declares `amount` |
+| axis | `move`, `rotate`, `scale`, `shear`, `bend`, `align` |
+| proportional | `edit-prop` toggle |
+| pivot / edge angle | the Transform category, and Extrude |
+| exact | `exact` |
+
+The pivot row is a three-column grid rather than one line of five items. Side
+by side it wants about 380px and a phone gives the sheet 320, which is how the
+`34°` readout ended up clipped at the right edge of the panel.
+
+## Resizing the panel
+
+The handle drags up to a ceiling and down to a floor. The ceiling is 62% of the
+viewport for the edit sheet (`SHEET_CEILING`), and `ceilingFor` always adds
+90px above the measured height so a resting panel is never already at its cap -
+at the old 34% it effectively was, and the handle looked dead. The floor
+(`floorFor`) lets a capped sheet be pulled down to make room for the model
+without being closed; a sheet with no ceiling still refuses to shrink.

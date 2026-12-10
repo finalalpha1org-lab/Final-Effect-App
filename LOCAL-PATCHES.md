@@ -1364,3 +1364,48 @@ Three tests in `tests/preview-staleness.test.mjs` hold it: a client that asks
 gets gzip and a body under half the size, a client that asks for `br` alone
 still gets the whole page, and an already-compressed asset is never re-encoded.
 689 tests pass.
+
+### Local fix: the Edit Mode panel, reported from a phone
+
+Three separate faults, one of them a plain typo with a large effect.
+
+**The rows were sliced into each other.** The rule that stops a sheet's rows
+being squeezed was written as `#edit-sheet-head`, but the element it names
+carries the class only and an id of `edit-category-bar`. No element ever had
+that id, so `flex: none` never applied, and the category row, the mode row and
+the tool row were all shrinkable items in a 250px-tall flex column. They
+compressed until every label was cut in half and the rows sat on top of one
+another. The selector is a class now, every direct child of the sheet is
+`flex: none`, and the sheet's height goes to a new `#edit-sheet-body` that
+scrolls inside it. The grip and the category row are fixed rows above that
+body, so they no longer compete for `top: 0` as sticky elements.
+
+**The panel could not be adjusted.** Two reasons. The ceiling was 34% of the
+screen while the sheet's own stylesheet cap was 280px, so there was almost no
+distance between "resting" and "full" and the handle appeared dead. It is 62%
+now, and `ceilingFor` always adds 90px of travel above whatever was measured.
+The second reason was worse: the drag clamped at `natural`, so pulling the
+handle *down* moved the handle and not the panel. A new `floorFor` gives capped
+sheets a floor to pull down to, so the panel can be got out of the way over the
+model without being closed.
+
+**The controls sat there for tools they do nothing for.** The axis row was on
+screen for every tool - Fill, Subdivide, Delete - and the pivot row for
+everything too. The axis row now appears only for the six tools whose result
+depends on a locked axis (`move`, `rotate`, `scale`, `shear`, `bend`, `align`),
+and the pivot row only for transforms and Extrude. The pivot row itself was one
+line of five items, about 380px of demand in a 320px panel, which is why the
+angle's `34°` readout was clipped off the right edge; it is a two-line grid now.
+
+**The tools had no order.** They still render from `TOOLS`, but `TOOL_GROUPS`
+names what belongs beside what - picking / growing / shaping, moving / deforming
+/ aligning, creating / cutting / joining / removing, fixing normals / shading /
+marking - and a hairline separates the groups. A tool missing from the groups
+still renders at the end, so adding one can never make it disappear. A test
+asserts the two lists are exactly each other: no tool ungrouped, no group
+naming a tool that does not exist.
+
+693 tests pass. Twelve of them are new: the dead selector cannot come back, the
+sheet's children cannot be squeezed, the handle has a floor and a ceiling that
+differ by a real distance, the settings rows follow the tool, and the two tool
+lists match.
