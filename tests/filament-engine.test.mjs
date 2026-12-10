@@ -311,3 +311,49 @@ test('the bundle stays off the critical path', () => {
   const build = readFileSync('scripts/build.mjs', 'utf8');
   assert.match(build, /"filament-bundle\.js"/, 'the build must copy the bundle into build/client');
 });
+
+/* ---------------------------------------------------------------------------
+ * "still starting" - the reason the dialog stayed black.
+ *
+ * mount() kicked init() off and returned at once, so the caller's very next
+ * line called loadGltf, which found `state.loader` still null and threw
+ * "Filament is still starting." That message is what the user saw, and nothing
+ * was ever drawn. The mount now hands back a promise.
+ * ------------------------------------------------------------------------- */
+
+test('the mount hands back a promise that settles when the engine is usable', () => {
+  const source = stripComments(readFileSync('render-filament.js', 'utf8'));
+  /* The promise exists and is on the returned object. */
+  assert.match(source, /const ready = init\(\)/, 'mount must keep the init promise');
+  assert.match(source, /return \{\s*ready,/, 'and hand it to the caller');
+  /* loadGltf waits on it rather than refusing. */
+  const loadGltf = source.slice(source.indexOf('const loadGltf = async'));
+  assert.match(loadGltf.slice(0, 400), /if \(!state\.loader\) await ready;/,
+    'loadGltf must wait for the engine instead of throwing "still starting"');
+  assert.ok(!/throw new Error\('Filament is still starting\.'\)/.test(source),
+    'the message that hid the real failure is gone');
+});
+
+test('the caller waits for the mount before asking it to load anything', () => {
+  const engine = stripComments(readFileSync('fe-cpp-engine.js', 'utf8'));
+  /* The whole method: it ends at the `buildWorkspaceGLBForFilament` *method*
+     definition, not at the call to it inside renderFilamentPreview. */
+  const start = engine.indexOf('async renderFilamentPreview()');
+  const end = engine.indexOf('    buildWorkspaceGLBForFilament() {', start);
+  const filament = engine.slice(start, end);
+  const awaitAt = filament.indexOf('await mount.ready');
+  const loadAt = filament.indexOf('mount.loadGltf');
+  assert.ok(awaitAt > 0, 'the dialog must await the mount');
+  assert.ok(loadAt > awaitAt, 'and only then load the scene');
+  /* A rejection is reported with its reason, not swallowed. */
+  assert.match(filament.slice(awaitAt, awaitAt + 320), /catch \(error\)[\s\S]{0,200}say\(/,
+    'a failure has to reach the progress line');
+});
+
+test('a Filament failure is visible in the render dialog, not only in the studio', () => {
+  const html = readFileSync('index.html', 'utf8');
+  assert.match(html, /id="render-progress-text" data-filament-status/,
+    'the dialog progress line is the hook the mount writes failures to');
+  const source = stripComments(readFileSync('render-filament.js', 'utf8'));
+  assert.match(source, /'\[data-filament-status\]'/, 'and the mount looks for it');
+});

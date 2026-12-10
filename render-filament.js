@@ -153,14 +153,28 @@
 
     let Filament = null;
 
+    /* The status has to land somewhere the user can see. In the Filament
+       *studio* that is the `.empty` card over the viewport; in the render
+       dialog there is no such card, so the message goes to the progress line
+       (`[data-filament-status]`) that the dialog owns. Without the second
+       target a failure in the dialog wrote to an element that does not exist
+       and the canvas simply stayed black. */
     const setStatus = (text, isError) => {
       state.status = text;
-      const el = viewport?.querySelector('.empty');
+      const el = viewport?.querySelector?.('.empty');
       if (el) {
         el.innerHTML = isError
           ? `<b>Filament could not start</b>${text}<br><small>Our own engine is unaffected - this studio is separate.</small>`
           : `<b>Filament</b>${text}`;
         el.style.display = '';
+      }
+      /* Only failures go to the dialog's progress line: normal progress is the
+         caller's to report, and writing "Downloading…" into the same element
+         the caller is using would make the two fight over it. */
+      if (isError) {
+        const holder = global.document?.querySelector?.('[data-filament-status]');
+        if (holder) holder.textContent = text;
+        global.console?.error?.('[Filament]', text);
       }
     };
 
@@ -236,7 +250,12 @@
     /* A glTF is loaded from bytes, so a file picked anywhere can be shown
        here without a URL. That is the same rule the importer follows. */
     const loadGltf = async (bytes, name) => {
-      if (!state.loader) throw new Error('Filament is still starting.');
+      /* Waits rather than refuses: the caller usually has bytes in hand the
+         instant the mount exists, and a still-image engine is allowed to take
+         a second to boot. `ready` rejects if init() failed, so this surfaces
+         the real reason instead of a generic one. */
+      if (!state.loader) await ready;
+      if (!state.loader) throw new Error('Filament did not finish starting.');
       if (state.asset) {
         state.scene.removeEntities(state.asset.getEntities());
         state.loader.destroyAsset(state.asset);
@@ -258,12 +277,21 @@
       return { entities: asset.getRenderableEntities().length, missing };
     };
 
-    init().catch((error) => {
+    /* `ready` is the fix for "still starting". mount() used to kick init() off
+       and return immediately, so the caller's very next line - loadGltf - ran
+       while `state.loader` was still null and threw "Filament is still
+       starting." on every device, every time, while the canvas quietly drew
+       nothing. The promise settles when the engine is usable, or rejects with
+       the reason init() failed, which the caller can show instead of a status
+       line nobody reads. */
+    const ready = init().catch((error) => {
       console.error('[Filament]', error);
       setStatus(String(error.message || error), true);
+      throw error;
     });
 
     return {
+      ready,
       loadGltf,
       get status() { return state.status; },
       pause: () => { if (state.frame) cancelAnimationFrame(state.frame); state.frame = 0; },

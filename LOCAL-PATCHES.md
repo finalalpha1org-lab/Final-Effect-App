@@ -1516,3 +1516,33 @@ built from.
 700 tests pass, three of them new: the real runtime loads with `Engine.create`
 attached, the bundle's bytes match the vendored wasm, and the bundle is lifted
 out of the critical path but still shipped by the build.
+
+### Local fix: "still starting" — the mount was not awaited
+
+The message the user saw, verbatim, was the clue: *"failed (still starting)"*.
+That string is `throw new Error('Filament is still starting.')` in `loadGltf`,
+and it fired on every device.
+
+`mount()` started `init()` and returned immediately, so the dialog's very next
+line called `loadGltf` while `state.loader` was still null. `init()` sets the
+loader near its end, after `Engine.create`, the swap chain, the renderer, the
+scene, the view, the camera and the light — so the caller was racing an
+eight-step boot and losing every time. The canvas stayed black and the progress
+line never said why.
+
+- `mount()` now returns `ready`, the promise `init()` already produced.
+- `loadGltf` awaits it instead of throwing.
+- The dialog awaits `mount.ready` and reports a rejection through `say()`, so
+  the *actual* reason reaches the progress line.
+- Failures also write to `[data-filament-status]`. The mount only ever wrote to
+  the `.empty` card, which exists in the Filament studio route and **not** in
+  the render dialog — so a failure in the dialog had nowhere to land.
+
+The whole boot chain is verified against the real runtime in the test file:
+`Engine.create`, `createSwapChain`, `createRenderer`, `createScene`,
+`createView`, `EntityManager.get`, `createCamera`, `setProjectionFov`,
+`LightManager.Builder` + `build`, and `createAssetLoader` — including that
+`createAssetLoader` needs `gltfio$UbershaderProvider` and `gltfio$AssetLoader`,
+both of which the bundle carries.
+
+703 tests pass.

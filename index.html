@@ -3242,7 +3242,10 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
           <canvas id="render-filament-canvas" width="450" height="800" hidden></canvas>
         </div>
         <div class="render-progress-track"><div id="render-progress-fill"></div></div>
-        <div id="render-progress-text" style="font-size:11px;color:#94a3b8;font-family:ui-monospace,monospace;">Ready to render</div>
+        <!-- The Filament mount reports its own progress and failures here, not
+             only into the `.empty` card the studio route has. `data-filament-status`
+             is the hook render-filament.js writes to. -->
+        <div id="render-progress-text" data-filament-status style="font-size:11px;color:#94a3b8;font-family:ui-monospace,monospace;">Ready to render</div>
       </div>
       <div class="render-controls-pane">
         <div class="render-group">

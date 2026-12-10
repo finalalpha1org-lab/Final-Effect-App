@@ -1228,8 +1228,19 @@
           window.addEventListener('resize', this._filamentMountResize);
         }
         const mount = this._filamentMount;
-        /* The mount itself reports progress through its status callback; until
-           it has one, a still-image engine is honest about being a still. */
+        /* Wait for the engine to exist before asking it to load anything. The
+           mount returns as soon as it has started booting, and the very next
+           call used to race it - which is the "still starting" failure, on
+           every device. A rejection here is the real reason init() gave up, and
+           saying it is better than a canvas that stays black. */
+        say('Starting Filament…');
+        try {
+          await mount.ready;
+        } catch (error) {
+          say('Filament could not start: ' + (error && error.message ? error.message : error));
+          window.FE?.toast?.('Filament could not start');
+          return 0;
+        }
         const bytes = this.buildWorkspaceGLBForFilament();
         if (bytes) {
           say('Uploading the workspace to Filament…');
