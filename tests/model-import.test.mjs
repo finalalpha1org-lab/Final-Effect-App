@@ -234,3 +234,63 @@ test('the offline install caches every script the page loads', async () => {
     assert.ok(sw.includes(`'./${src.replace(/^\.\//, '')}'`), `${src} is loaded but not precached by sw.js`);
   }
 });
+
+test('a model can go round the loop twice without drifting', async () => {
+  /* The user's case is not one hop: a file the app wrote has to come back in,
+     be exportable again, and survive that too. A single round trip would pass
+     even if re-export lost a normal or re-based an offset, so this walks the
+     loop a second time and compares every stage. */
+  const first = W.buildGLB([boxNode('Loop_A', 0), boxNode('Loop_B', 5)], { sceneName: 'Loop' });
+
+  const read = (root) => {
+    const meshes = [];
+    root.traverse((o) => { if (o.isMesh) meshes.push(o); });
+    return meshes.map((m) => ({
+      positions: [...m.geometry.attributes.position.array],
+      normals: m.geometry.attributes.normal ? [...m.geometry.attributes.normal.array] : [],
+      uvs: m.geometry.attributes.uv ? [...m.geometry.attributes.uv.array] : [],
+      indices: m.geometry.index ? [...m.geometry.index.array] : [],
+    }));
+  };
+
+  const pass1 = await I.parseModel(first, 'loop-1.glb');
+  const geom1 = read(pass1.root);
+  assert.equal(geom1.length, 2, 'two meshes after the first import');
+
+  /* Re-export exactly what the importer produced, in the shape buildGLB takes:
+     one plain node per imported mesh, world matrix already baked in. */
+  const nodes = geom1.map((g, i) => {
+    /* Carry the attributes the importer actually produced. Exporting zeroed
+       normals would still pass a position check while proving much less. */
+    assert.ok(g.normals.length === g.positions.length, `mesh ${i} came back with normals`);
+    assert.ok(g.uvs.length === (g.positions.length / 3) * 2, `mesh ${i} came back with uvs`);
+    return {
+      name: `Re_${i}`,
+      positions: new Float32Array(g.positions),
+      normals: new Float32Array(g.normals),
+      uvs: new Float32Array(g.uvs),
+      indices: new Uint32Array(g.indices),
+      vertexCount: g.positions.length / 3,
+      material: W.describeMaterial(new THREE.MeshStandardMaterial(), 0),
+    };
+  });
+  const second = W.buildGLB(nodes, { sceneName: 'Loop 2' });
+  const pass2 = await I.parseModel(second, 'loop-2.glb');
+  const geom2 = read(pass2.root);
+
+  assert.equal(geom2.length, geom1.length, 'the same number of meshes came back');
+  for (let i = 0; i < geom1.length; i++) {
+    const before = geom1[i].positions.slice().sort((a, b) => a - b);
+    const after = geom2[i].positions.slice().sort((a, b) => a - b);
+    assert.equal(after.length, before.length, `mesh ${i} kept its vertex count`);
+    for (let j = 0; j < after.length; j++) {
+      assert.ok(Math.abs(after[j] - before[j]) < 1e-5, `mesh ${i} coordinate ${j} drifted: ${before[j]} -> ${after[j]}`);
+    }
+    /* Normals are the attribute a careless re-export loses first, and a mesh
+       without them lights flat. */
+    assert.equal(geom2[i].normals.length, geom1[i].normals.length, `mesh ${i} kept its normals`);
+    for (let j = 0; j < geom2[i].normals.length; j++) {
+      assert.ok(Math.abs(geom2[i].normals[j] - geom1[i].normals[j]) < 1e-3, `mesh ${i} normal ${j} drifted`);
+    }
+  }
+});
