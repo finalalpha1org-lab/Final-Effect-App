@@ -1298,3 +1298,42 @@ boot banner catching the error and putting it on screen.
 The lookup is guarded now. A control a studio does not have is allowed to be
 absent; it is not allowed to be assumed. `tests/filament-engine.test.mjs`
 asserts the assignment sits inside the guard, not before it.
+
+## Local feature: the two Edit Mode settings the UI never reached
+
+(`index.html`, `edit-mode.js`, `docs/EDIT-MODE.md`)
+
+The audit that came before this: 45 tools in the edit sheet, all 45 reaching a
+real kernel command or a real drag path, 126 `fe_edit_*` exports behind them.
+The tools were not the gap. Two kernel settings with no control were:
+
+1. **`fe_edit_set_pivot`** — rotate and scale always turned about the median of
+   the selection, because nothing ever called it. Mode 0 (median) and mode 1
+   (3D cursor) both work.
+2. **`fe_edit_set_display_angle`** — the threshold that decides which
+   near-coplanar edges are drawn at all, fixed at the kernel's default 34°.
+
+Both are in the sheet's settings row now (Pivot select, "Edges ≥" slider) and
+both are applied on entry, so a session does not depend on touching them first.
+
+**Mode 2 is deliberately not offered.** `fe_edit_set_pivot` accepts it and
+`pivotPoint()` does not implement it — it falls through to the median. Measured
+over a cube scaled 2× about a cursor parked at (5,0,0): median and "individual"
+give the identical x range (−2…2) while cursor gives (−7…0). A third option that
+silently does the first option's job is exactly the kind of control this mode is
+meant not to carry.
+
+**What was measured:**
+
+- Display angle really bites, on a folded pair of triangles: 0–20° draws 5 edges
+  (the fold reads as one face), 45–180° draws 4 (the crease is drawn).
+- The cursor pivot reads the app's own `FE.engines.core.cursor3d.position`, not
+  a second copy, so the pivot and the cursor on screen cannot disagree.
+- `FEEditMode.setPivot()` / `setDisplayAngle()` expose both to a shortcut or a
+  test without the DOM, and clamp to the ranges the kernel takes (0–180°).
+- `tests/edit-mode-bridge.test.mjs` gained four tests: the two modes give
+  different geometry, mode 2 falls back to 0, the angle changes the drawn edge
+  count, and the controls exist and are wired. The harness gained the
+  `cursor3d` the app really has — without it the pivot test could not tell the
+  modes apart.
+- 686 tests pass.

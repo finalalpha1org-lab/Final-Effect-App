@@ -99,6 +99,11 @@
     category: 'select',
     xray: true,
     snap: false,
+    /* Both are kernel features that had no control: rotate and scale turn
+       about this point, and the angle decides which near-coplanar edges are
+       drawn. 34 degrees is the kernel's own default (0.6 rad). */
+    pivotMode: 0,
+    displayAngle: 34,
     propEnabled: false,
     propFalloff: 2,
     propRadius: 1,
@@ -2128,6 +2133,27 @@
       if (xray) xray.onclick = () => { state.xray = !state.xray; setBarState(); refresh(); };
       const snap = byId('edit-snap');
       if (snap) snap.onclick = () => { state.snap = !state.snap; applySnap(); setBarState(); syncSheet(); };
+      /* Pivot and the edge-display angle. Both write straight into the kernel
+         and redraw, because both change what the next transform does rather
+         than what is selected. */
+      const pivot = byId('edit-pivot');
+      if (pivot) pivot.onchange = () => {
+        state.pivotMode = Number(pivot.value) === 1 ? 1 : 0;
+        applyPivot();
+        refresh();
+      };
+      const displayAngle = byId('edit-display-angle');
+      if (displayAngle) {
+        const out = byId('edit-display-angle-out');
+        const show = () => { if (out) out.textContent = state.displayAngle + '°'; };
+        displayAngle.oninput = () => {
+          state.displayAngle = Math.max(0, Math.min(180, Number(displayAngle.value) || 0));
+          applyDisplayAngle();
+          show();
+          refresh();
+        };
+        show();
+      }
       const done = byId('edit-done');
       if (done) done.onclick = () => exit();
       const close = byId('edit-sheet-close');
@@ -2253,6 +2279,15 @@
     }
     const axis = byId('edit-axis');
     if (axis) axis.value = String(state.axis);
+
+    /* Pivot and the angle are settings, not per-tool amounts, so they are
+       restored here with the mode rather than rewritten by the amount row. */
+    const pivot = byId('edit-pivot');
+    if (pivot) pivot.value = String(state.pivotMode);
+    const displayAngle = byId('edit-display-angle');
+    const displayAngleOut = byId('edit-display-angle-out');
+    if (displayAngle) displayAngle.value = String(state.displayAngle);
+    if (displayAngleOut) displayAngleOut.textContent = state.displayAngle + '°';
   }
 
   function hintText(tool) {
@@ -2313,6 +2348,32 @@
     const exp = exportsOf();
     if (!exp) return;
     exp.fe_edit_set_snap(state.snap ? 1 : 0, 0.25);
+  }
+
+  /* Pivot 0 is the median of the selection, 1 is the 3D cursor. The kernel
+     also accepts 2 ("individual origins") and does not implement it - it falls
+     through to the median - so the control offers the two that really differ
+     rather than a third that silently does nothing. The cursor position comes
+     from the app's own 3D cursor, the same one Object Mode shows. */
+  function applyPivot() {
+    const exp = exportsOf();
+    if (!exp) return;
+    /* The app's own 3D cursor - the one the Object Mode panel moves and the
+       one snapped geometry lands on. Asking it rather than keeping a second
+       copy means "Cursor" pivot and the cursor on screen cannot disagree. */
+    const c = global.FE?.engines?.core?.cursor3d?.position;
+    exp.fe_edit_set_pivot(
+      state.pivotMode,
+      c ? Number(c.x) || 0 : 0,
+      c ? Number(c.y) || 0 : 0,
+      c ? Number(c.z) || 0 : 0
+    );
+  }
+
+  function applyDisplayAngle() {
+    const exp = exportsOf();
+    if (!exp) return;
+    exp.fe_edit_set_display_angle(state.displayAngle);
   }
 
   function applyProportional() {
@@ -2416,6 +2477,8 @@
     exp.fe_edit_set_mode(0);
     applySnap();
     applyProportional();
+    applyPivot();
+    applyDisplayAngle();
     exp.fe_edit_build_render();
 
     /* The object gizmo and the orange selection outline both describe the
@@ -2575,6 +2638,22 @@
     refresh,
     runTool,
     setMode,
+    /* Pivot and the edge-display angle, as calls rather than only as controls:
+       the test suite drives them here, and a keyboard shortcut or a script can
+       without reaching into the DOM. */
+    setPivot(mode) {
+      state.pivotMode = Number(mode) === 1 ? 1 : 0;
+      applyPivot();
+      syncSheet();
+      return state.pivotMode;
+    },
+    setDisplayAngle(degrees) {
+      const value = Number(degrees);
+      state.displayAngle = Math.max(0, Math.min(180, Number.isFinite(value) ? value : 34));
+      applyDisplayAngle();
+      syncSheet();
+      return state.displayAngle;
+    },
     undo: undoAction,
     redo: redoAction,
     openSheet,

@@ -3800,6 +3800,20 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
         </select>
         <button class="tool" type="button" id="edit-prop"><i class="ico" data-ico="gauge"></i><span>Proportional</span></button>
       </div>
+      <!-- Pivot and the edge-display angle are kernel features that had no
+           control here: rotation and scale turn about a point, and the angle
+           decides which near-coplanar edges are drawn at all. Both were
+           reachable only from a script before this row existed. -->
+      <div class="edit-sheet-row" id="edit-pivot-row" role="group" aria-label="What transforms turn about">
+        <label for="edit-pivot">Pivot</label>
+        <select id="edit-pivot" aria-label="Pivot point">
+          <option value="0" selected>Median</option>
+          <option value="1">3D Cursor</option>
+        </select>
+        <label for="edit-display-angle">Edges ≥</label>
+        <input type="range" id="edit-display-angle" min="0" max="180" step="1" value="34" aria-label="Edge display angle" />
+        <output id="edit-display-angle-out">34°</output>
+      </div>
       <div class="edit-sheet-row edit-sheet-stack" id="edit-prop-row" hidden>
         <select id="edit-prop-falloff" aria-label="Falloff">
           <option value="0">Constant</option>

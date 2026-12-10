@@ -357,6 +357,44 @@ fe_edit_undo_push   fe_edit_undo   fe_edit_redo
 fe_edit_undo_depth  fe_edit_redo_depth   fe_edit_undo_clear
 ```
 
+## What transforms turn about, and which edges are drawn
+
+Two kernel settings were reachable only from a script until they got a control;
+both change what the next action does rather than what is selected.
+
+**Pivot** (`fe_edit_set_pivot`). Rotate and scale turn about a point. Mode 0 is
+the median of the selection; mode 1 is the 3D cursor, read from the app's own
+`eng.cursor3d` so the pivot and the cursor on screen cannot disagree. The
+control offers those two and no more.
+
+Mode 2 exists in the kernel's signature and is **not implemented**: `pivotPoint`
+tests `g_pivotMode == 1`, and everything else including 2 falls through to the
+median. Measured over a cube scaled 2× with the cursor parked at (5,0,0):
+
+| mode | x range after scale |
+| --- | --- |
+| 0 median | −2 … 2 |
+| 1 cursor | −7 … 0 |
+| 2 "individual" | −2 … 2 — identical to median |
+
+So it is not in the dropdown. A third option that silently behaves as the first
+is the kind of control this mode is meant not to have.
+
+**Display angle** (`fe_edit_set_display_angle`). The edge table is built from
+triangles, so a triangulated quad carries a diagonal and a fan carries spokes.
+The kernel hides an edge whose two triangles are within this angle of each
+other. The default is the kernel's own `0.6 rad` (34°). Measured on a folded
+pair of triangles (one flat, one at ~40°):
+
+| angle | edges drawn |
+| --- | --- |
+| 0–20° | 5 (the fold reads as one face) |
+| 45–180° | 4 (the fold is a real crease and is drawn) |
+
+Both are applied when Edit Mode is entered, so a session does not depend on
+touching the controls first, and both are exposed as `FEEditMode.setPivot()` /
+`setDisplayAngle()` so a shortcut or a test can drive them without the DOM.
+
 ## Limits
 
 - 16 384 vertices, 32 768 triangles, 65 536 edges. A larger mesh is refused by

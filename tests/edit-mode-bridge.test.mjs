@@ -190,6 +190,12 @@ const { cube, scene } = makeCube();
 const engineStub = makeEngine(scene, cube);
 
 globalThis.THREE = THREE;
+/* The app gives the core engine a 3D cursor (index.html: eng.cursor3d), and
+   Edit Mode's "Cursor" pivot reads it. Without it here the pivot would always
+   fall back to the origin and the pivot test could not tell the two modes
+   apart. */
+engineStub.cursor3d = { position: new Vector3(0, 0, 0) };
+
 globalThis.FE = {
   current: 'core',
   engines: { core: engineStub },
@@ -619,4 +625,123 @@ test('the cage wireframe follows the faces, so a face has no line across it', ()
     globalThis.getActiveObjectMesh = savedObject;
     scene.remove(object);
   }
+});
+
+/* ---- kernel features that had no control -------------------------------- */
+
+test('the pivot control turns a transform about the cursor, not the median', () => {
+  /* fe_edit_set_pivot existed and was never called: rotate and scale always
+     turned about the middle of the selection. Both modes are driven here over
+     the same mesh and the same selection, and they must give different
+     geometry - otherwise the control is decoration. */
+  EditMode.enter();
+  EditMode.setMode('vertex');
+  EditMode.runTool('all');
+
+  const readVerts = () => {
+    const n = exp.fe_edit_vert_count();
+    const ptr = exp.fe_edit_pos_ptr();
+    return Array.from(new Float32Array(exp.memory.buffer, ptr, n * 3));
+  };
+  const xRange = (v) => {
+    const xs = v.filter((_, i) => i % 3 === 0);
+    return [Math.min(...xs), Math.max(...xs)];
+  };
+
+  /* Scale is a drag tool, not a one-shot command, so it is driven through the
+     kernel the way the gesture path drives it. */
+  const scaleAll = () => {
+    exp.fe_edit_undo_push();
+    exp.fe_edit_scale(2, 2, 2, 0);
+  };
+
+  EditMode.setPivot(0);
+  assert.equal(EditMode.state.pivotMode, 0);
+  scaleAll();
+  const [medMin, medMax] = xRange(readVerts());
+  EditMode.undo();
+
+  /* Park the app's 3D cursor away from the mesh centre; the bridge reads it
+     from FE.engines.core.cursor3d.position. */
+  FE.engines.core.cursor3d.position.set(3, 0, 0);
+  EditMode.setPivot(1);
+  assert.equal(EditMode.state.pivotMode, 1);
+  /* Re-apply with the cursor in its new place: setPivot reads the cursor, so
+     the move has to happen before it, which it does. */
+  scaleAll();
+  const [curMin, curMax] = xRange(readVerts());
+
+  assert.notDeepEqual([curMin, curMax], [medMin, medMax],
+    'Cursor pivot must move the geometry somewhere the median pivot does not');
+  EditMode.undo();
+  FE.engines.core.cursor3d.position.set(0, 0, 0);
+  EditMode.setPivot(0);
+});
+
+test('an unknown pivot mode falls back to the median instead of the missing one', () => {
+  /* The kernel accepts 2 ("individual origins") and does not implement it: it
+     silently behaves as the median. The control offers only 0 and 1 for that
+     reason, and this pins the fallback so a future 2 cannot arrive unnoticed. */
+  assert.equal(EditMode.setPivot(2), 0, 'mode 2 is not offered and not accepted');
+  assert.equal(EditMode.setPivot(1), 1);
+  assert.equal(EditMode.setPivot(0), 0);
+});
+
+test('the display angle decides which near-coplanar edges are drawn', () => {
+  /* fe_edit_set_display_angle changes the threshold the kernel hides edges by,
+     and nothing in the UI reached it. A folded pair of triangles is the case
+     that shows the difference: flat enough to be one face at a low angle, a
+     real crease at a high one. */
+  const folded = new Float32Array([
+    -1, 0, 0,
+     0, 0, 0,
+     1, 0.84, 0,
+     0, 0, -1
+  ]);
+  const idx = new Uint32Array([0, 1, 3, 1, 2, 3]);
+  const posPtr = exp.fe_malloc(folded.length * 4);
+  new Float32Array(exp.memory.buffer, posPtr, folded.length).set(folded);
+  const idxPtr = exp.fe_malloc(idx.length * 4);
+  new Uint32Array(exp.memory.buffer, idxPtr, idx.length).set(idx);
+  assert.equal(exp.fe_edit_upload(4, posPtr, 2, idxPtr, 0, 0), 1);
+
+  const drawn = (degrees) => {
+    exp.fe_edit_set_display_angle(degrees);
+    const n = exp.fe_edit_edge_count();
+    const p = exp.fe_edit_edge_display_ptr();
+    return Array.from(new Uint8Array(exp.memory.buffer, p, n)).filter(Boolean).length;
+  };
+
+  const low = drawn(5);
+  const high = drawn(90);
+  assert.ok(low > high, `a low angle draws the crease (${low}), a high one drops it (${high})`);
+
+  /* And the bridge clamps to the range the kernel takes. */
+  assert.equal(EditMode.setDisplayAngle(500), 180);
+  assert.equal(EditMode.setDisplayAngle(-20), 0);
+  assert.equal(EditMode.setDisplayAngle(34), 34);
+  assert.equal(EditMode.state.displayAngle, 34);
+
+  exp.fe_edit_set_display_angle(34);
+  EditMode.enter();
+});
+
+test('both controls exist in the sheet and are wired to the kernel', () => {
+  const html = readFileSync('index.html', 'utf8');
+  const bridge = readFileSync('edit-mode.js', 'utf8');
+  for (const id of ['edit-pivot', 'edit-display-angle', 'edit-display-angle-out']) {
+    assert.ok(html.includes(`id="${id}"`), `#${id} missing from the sheet`);
+  }
+  /* Two pivot options, and the one that does nothing is not one of them. */
+  const select = html.slice(html.indexOf('id="edit-pivot"'));
+  const options = select.slice(0, select.indexOf('</select>'));
+  assert.equal((options.match(/<option/g) || []).length, 2);
+  assert.match(options, /value="0"/);
+  assert.match(options, /value="1"/);
+  assert.ok(!/value="2"/.test(options), 'the unimplemented mode is not offered');
+
+  assert.match(bridge, /fe_edit_set_pivot\(/);
+  assert.match(bridge, /fe_edit_set_display_angle\(/);
+  /* Applied on entry, so a session does not depend on the user touching them. */
+  assert.match(bridge, /applyPivot\(\);[\s\S]{0,40}applyDisplayAngle\(\);/);
 });
