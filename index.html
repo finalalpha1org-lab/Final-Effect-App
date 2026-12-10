@@ -3515,6 +3515,8 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
 
       <button class="btn btn-export" type="button" onclick="openRenderEngineModal()" style="background:linear-gradient(135deg,#4f46e5,#7c3aed);border-color:#818cf8;" title="Open the render engine &amp; video exporter">Render ⚡</button>
       <button class="btn btn-export" data-act="export" onclick="openExportModal()" title="Export 3D Project & Assets">Export 📤</button>
+      <button class="btn btn-export" data-act="import" onclick="openImportDialog()" style="background:linear-gradient(135deg,#0f766e,#0d9488);border-color:#2dd4bf;" title="Import a model (.glb, .gltf, .obj, .fbx) into the workspace">Import 📥</button>
+      <input type="file" id="fe-model-file" accept=".glb,.gltf,.obj,.fbx" style="display:none" onchange="handleModelFileInput(this)">
 
     </header>
 
@@ -3916,6 +3918,11 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
 <script src="vendor/three/OrbitControls.js"></script>
 <script src="vendor/three/TransformControls.js"></script>
 <script src="vendor/three/RGBELoader.js"></script>
+<!-- The model loaders. They were already being copied into build/ on every
+     build and never included by a tag, so importing a model was impossible
+     while exporting one worked. Order matters: each attaches itself to THREE. -->
+<script src="vendor/three/GLTFLoader.js"></script>
+<script src="vendor/three/OBJLoader.js"></script>
 
 <script src="fe-icons.js"></script>
 <script src="edit-mode.js"></script>
@@ -3923,6 +3930,7 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
 <script src="render-preview.js"></script>
 <script src="render-export.js"></script>
 <script src="workspace-export.js"></script>
+<script src="workspace-import.js"></script>
 <script src="fe-taa.js"></script>
 <script src="volume-atlas.js"></script>
 <script src="volume-library.js"></script>
@@ -6135,6 +6143,93 @@ function addNewObjectAtCursor(type) {
   }
 }
 window.addNewObjectAtCursor = addNewObjectAtCursor;
+
+/* =========================================================
+   MODEL IMPORT  (.glb / .gltf / .obj / .fbx)
+   =========================================================
+   The app could always export these and never read one back: the three.js
+   loaders were copied into build/ on every build and no <script> tag ever
+   included them. This is the other half. A file becomes ordinary workspace
+   objects registered exactly like a primitive - same customObjects map, same
+   objectId, same chip, same empty modifier stack - so every existing tool
+   (modifiers, edit mode, export) treats it as first-class geometry.
+
+   The round trip is the acceptance test: export .glb from here, import it
+   back, and the scene has the same meshes in the same places.
+   ========================================================= */
+function openImportDialog() {
+  const input = document.getElementById('fe-model-file');
+  if (!input) { FE.toast('The import input is missing from the page.'); return; }
+  input.value = '';          /* re-picking the same file has to fire change */
+  input.click();
+}
+window.openImportDialog = openImportDialog;
+
+async function handleModelFileInput(inputEl) {
+  const file = inputEl?.files?.[0];
+  if (!file) return;
+  const imp = window.FEWorkspaceImport;
+  if (!imp) { FE.toast('The import module (workspace-import.js) did not load.'); return; }
+  const eng = FE.engines?.core;
+  if (!eng || !eng.sc) { FE.toast('The 3D Workspace scene is not ready yet.'); return; }
+
+  const label = file.name || 'model';
+  FE.toast(`Importing ${label}…`);
+  try {
+    const { root, stats } = await imp.parseModel(await file.arrayBuffer(), label);
+    if (!eng.customObjects) eng.customObjects = {};
+
+    /* One workspace object per mesh, not one per file: a modifier stack, a
+       selection and an edit session all name a single mesh, so packing a
+       multi-mesh file into one object would make all three ambiguous. */
+    const imported = [];
+    for (const mesh of root.children.slice()) {
+      const base = (mesh.name || 'Imported').replace(/\s+/g, '_');
+      let name = base, suffix = 2;
+      const taken = new Set(Object.values(eng.customObjects).map((o) => o?.name).filter(Boolean));
+      while (taken.has(name)) name = `${base}_${suffix++}`;
+      mesh.name = name;
+      if (!mesh.material) {
+        mesh.material = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.5, metalness: 0.0 });
+      }
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      /* A modifier stack is authored against the object, not the file, so every
+         imported mesh starts with an empty one and can be edited in place. */
+      mesh.userData.modStack = [];
+      mesh.userData.baseScale = mesh.scale.clone();
+      mesh.userData.baseRotation = mesh.rotation.clone();
+      eng.sc.add(mesh);
+      const id = mesh.uuid || `import_${customObjCounter++}`;
+      mesh.userData.objectId = id;
+      eng.customObjects[id] = mesh;
+      imported.push({ id, mesh });
+    }
+
+    const chipContainer = document.querySelector('.object-chips');
+    if (chipContainer) {
+      for (const { id, mesh } of imported) {
+        const chip = document.createElement('button');
+        chip.className = 'chip';
+        chip.id = 'chip-' + id;
+        chip.textContent = mesh.name;
+        chip.onclick = () => selectObject(id);
+        chipContainer.appendChild(chip);
+      }
+    }
+    if (imported.length) selectObject(imported[0].id);
+
+    const tris = stats.triangles.toLocaleString();
+    FE.toast(`Imported ${label} — ${imported.length} mesh${imported.length === 1 ? '' : 'es'}, ${tris} triangles`);
+    if (typeof saveCurrentProjectAsRecent === 'function') saveCurrentProjectAsRecent();
+  } catch (err) {
+    console.error('Model import failed:', err);
+    FE.toast('Import failed: ' + err.message);
+  } finally {
+    if (inputEl) inputEl.value = '';
+  }
+}
+window.handleModelFileInput = handleModelFileInput;
 
 /* =========================================================
    EDIT SUB-TOOLBAR & FLOATING PANELS ENGINE

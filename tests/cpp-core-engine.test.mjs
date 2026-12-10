@@ -195,6 +195,7 @@ test('standalone 1-file portable build embeds C++20 WASM and passes the live sel
     renderPreview: readFileSync(appPath('render-preview.js'), 'utf8'),
     renderExport: readFileSync(appPath('render-export.js'), 'utf8'),
     workspaceExport: readFileSync(appPath('workspace-export.js'), 'utf8'),
+    workspaceImport: readFileSync(appPath('workspace-import.js'), 'utf8'),
     editMode: readFileSync(appPath('edit-mode.js'), 'utf8'),
     volumeLibrary: readFileSync(appPath('volume-library.js'), 'utf8'),
     fePoly: readFileSync(appPath('fe-poly.js'), 'utf8'),
