@@ -120,6 +120,13 @@ inline double hardware_sqrt(double x) { return __builtin_sqrt(x); }
 #if !FE_COMPILER_MSVC
 inline float absf(float x) { return __builtin_fabsf(x); }
 inline bool isfinitef(float x) { return __builtin_isfinite(x); }
+/* The double companion to isfinitef, and deliberately not an overload of it:
+   `isfinite` is a macro in <math.h> on both glibc and MSVC, so a function by
+   that name is a redefinition waiting for whoever includes the header second.
+   Passing a double to isfinitef narrows it, and a double above FLT_MAX narrows
+   to infinity - a finite value reported as non-finite. C4244 is what pointed at
+   the call site. */
+inline bool isfinite_d(double x) { return __builtin_isfinite(x); }
 #endif
 
 /* ---- scalar double intrinsics ------------------------------------------- */
@@ -210,6 +217,12 @@ inline float absf(float x) { return bits_float(float_bits(x) & 0x7FFFFFFFu); }
 inline bool isfinitef(float x) {
   /* Both infinities and every NaN have all exponent bits set. */
   return (float_bits(x) & 0x7F800000u) != 0x7F800000u;
+}
+
+inline bool isfinite_d(double x) {
+  /* Same test at double width: every infinity and NaN has all eleven exponent
+     bits set. */
+  return (double_bits(x) & 0x7FF0000000000000ull) != 0x7FF0000000000000ull;
 }
 
 } // namespace fe

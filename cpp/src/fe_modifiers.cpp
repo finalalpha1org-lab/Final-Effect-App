@@ -2231,7 +2231,9 @@ FE_EXPORT int32_t fe_mod_solidify(float thickness, float offset, int32_t rim, in
      turns a shell inside-out - the positions never move. */
   float ofsFront = ofs_orig, ofsBack = ofs_new;
   const bool frontLarger = ofsFront >= ofsBack;
-  if (frontLarger == flip_normals) {
+  /* `flip_normals` arrives as an int32_t from the ABI; compare as bools, which
+     is what it means, instead of letting MSVC's C4805 wonder which it is. */
+  if (frontLarger == (flip_normals != 0)) {
     const float tmp = ofsFront; ofsFront = ofsBack; ofsBack = tmp;
   }
 

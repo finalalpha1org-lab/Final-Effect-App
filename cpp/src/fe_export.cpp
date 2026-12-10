@@ -92,7 +92,7 @@ void normal_matrix(const double* m, double* n) {
   const double g = m[8], h = m[9], i = m[10];
   const double A = e * i - f * h, B = f * g - d * i, C = d * h - e * g;
   const double det = a * A + b * B + c * C;
-  if (det == 0.0 || !isfinitef(det)) {
+  if (det == 0.0 || !fe::isfinite_d(det)) {
     n[0] = 1.0; n[1] = 0.0; n[2] = 0.0;
     n[3] = 0.0; n[4] = 1.0; n[5] = 0.0;
     n[6] = 0.0; n[7] = 0.0; n[8] = 1.0;
