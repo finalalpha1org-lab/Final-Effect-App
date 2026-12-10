@@ -59,7 +59,12 @@ jobs:
       # native builds could disagree about which kernels exist.
       - name: Compile and validate
         run: |
-          pip install ziglang
+          # Pinned. The step below fails if the rebuild is not byte-identical to
+          # the committed artifact, and a compiler upgrade changes the bytes of
+          # a perfectly correct build - which turned this check from "the
+          # artifact is stale" into "zig got newer". The version here has to be
+          # the version the artifact was built with; bump both together.
+          pip install "ziglang==0.17.1"
           python3 -m ziglang version
           node scripts/build-cpp-wasm.mjs
 

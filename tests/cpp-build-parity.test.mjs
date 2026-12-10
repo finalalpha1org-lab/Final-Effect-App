@@ -155,6 +155,24 @@ test('CMake is configured to build on Windows, macOS and Linux with warnings as 
   assert.match(workflow, /FE_WARNINGS_AS_ERRORS=ON/);
 });
 
+test('the wasm job pins the compiler that produced the committed artifact', () => {
+  /* The job rebuilds the artifact and then requires `git diff --exit-code` on
+     it. That only means "the artifact is current" if the rebuild is done by the
+     same compiler that made it: a zig upgrade changes the bytes of a perfectly
+     correct build, and the job then reports a stale artifact that is not stale.
+     So the pin has to be explicit, and it has to name a version. */
+  const workflow = readFileSync('.github/workflows/build-cpp-core.yml', 'utf8');
+  const pin = workflow.match(/pip install "ziglang==([0-9.]+)"/);
+  assert.ok(pin, 'the wasm job must pin the zig version, e.g. pip install "ziglang==0.17.1"');
+  assert.match(pin[1], /^\d+\.\d+\.\d+$/, `the pin must be an exact version, got "${pin[1]}"`);
+  /* And the documented build recipe must not contradict it. */
+  const doc = readFileSync('docs/ENGINE-ARTIFACT.md', 'utf8') + readFileSync('docs/BUILD-TOOLCHAIN.md', 'utf8');
+  if (doc.includes('ziglang==')) {
+    assert.ok(doc.includes(`ziglang==${pin[1]}`),
+      `the documentation pins a different zig than CI (${pin[1]})`);
+  }
+});
+
 test('the test suites keep their assertions on in every build type', () => {
   /* Release defines NDEBUG, which deletes assert() - and the setup calls inside
      those asserts. That is not a warning, it is a segfault in a green CI run,

@@ -47,8 +47,15 @@ inline bool heap_grow_above(uintptr_t end) {
  * documentation recommends for a reserved region. */
 constexpr uint32_t kHostHeapBytes = 64u * 1024u * 1024u;
 alignas(16) static uint8_t g_host_heap[kHostHeapBytes];
+/* A write to the first byte *is* the reference that stops a linker or a
+   collector from dropping the block, so make it a write. Declaring it and never
+   reading it is what clang++'s -Wunused-variable objects to, and with -Werror
+   that is the build. */
 static volatile uint8_t g_host_heap_keepalive = 0;
-inline uintptr_t heap_floor() { return reinterpret_cast<uintptr_t>(g_host_heap); }
+inline uintptr_t heap_floor() {
+  g_host_heap_keepalive = g_host_heap[0];
+  return reinterpret_cast<uintptr_t>(g_host_heap);
+}
 inline uintptr_t heap_ceiling() { return heap_floor() + kHostHeapBytes; }
 inline bool heap_grow_above(uintptr_t end) { return end <= heap_ceiling(); }
 

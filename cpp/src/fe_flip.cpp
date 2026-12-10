@@ -857,11 +857,12 @@ FE_EXPORT int32_t fe_flip_step(
     float* r = g.scratch;
     float* dir = g.scratch + cells;
     float* ap = g.scratch + cells * 2u;
-    float* z = g.scratch + cells * 3u;
+    /* `precond`, not `z`: the pressure loops below use z as their z index. */
+    float* precond = g.scratch + cells * 3u;
 
     const uint32_t* neighbour = g.neighbour;
 
-    /* z = M^-1 r with the Jacobi preconditioner, M = diag(A). It is the
+    /* precond = M^-1 r with the Jacobi preconditioner, M = diag(A). It is the
        cheapest thing that keeps the condition number in check, and on a
        7-point Poisson matrix it is enough: the dam break converges in roughly
        forty iterations. An IC(0) factorisation was tried here and dropped -
@@ -906,10 +907,10 @@ FE_EXPORT int32_t fe_flip_step(
         rNorm += r[c] * r[c];
       }
       rNorm = sqrtf(rNorm);
-      applyPreconditioner(r, z, ap);
+      applyPreconditioner(r, precond, ap);
       float rz = 0.0f;
-      for (uint32_t n = 0; n < liquidCount; ++n) { const uint32_t c = liquidIndex[n]; rz += r[c] * z[c]; }
-      for (uint32_t n = 0; n < liquidCount; ++n) { const uint32_t c = liquidIndex[n]; dir[c] = z[c]; }
+      for (uint32_t n = 0; n < liquidCount; ++n) { const uint32_t c = liquidIndex[n]; rz += r[c] * precond[c]; }
+      for (uint32_t n = 0; n < liquidCount; ++n) { const uint32_t c = liquidIndex[n]; dir[c] = precond[c]; }
 
       for (uint32_t iter = 0; iter < kPressureMaxIterations; ++iter) {
         if (rNorm <= kPressureTolerance * rhsNorm + 1e-12f) break;
@@ -928,13 +929,13 @@ FE_EXPORT int32_t fe_flip_step(
         }
         newNorm = sqrtf(newNorm);
         rNorm = newNorm;
-        applyPreconditioner(r, z, ap);
+        applyPreconditioner(r, precond, ap);
         float rzNew = 0.0f;
-        for (uint32_t n = 0; n < liquidCount; ++n) { const uint32_t c = liquidIndex[n]; rzNew += r[c] * z[c]; }
+        for (uint32_t n = 0; n < liquidCount; ++n) { const uint32_t c = liquidIndex[n]; rzNew += r[c] * precond[c]; }
         const float beta = rz > 1e-20f ? rzNew / rz : 0.0f;
         for (uint32_t n = 0; n < liquidCount; ++n) {
           const uint32_t c = liquidIndex[n];
-          dir[c] = z[c] + beta * dir[c];
+          dir[c] = precond[c] + beta * dir[c];
         }
         rz = rzNew;
         if (!isfinitef(rz)) break;

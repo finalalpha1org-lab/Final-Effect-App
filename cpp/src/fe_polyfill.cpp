@@ -112,10 +112,6 @@ struct PolyfillJob {
 
 PolyfillJob g_job;
 
-inline float sub_mul(float ax, float ay, float bx, float by) {
-  return ax * by - bx * ay;
-}
-
 /* BLI_math_geom: `area_tri_signed_v2_alt_2x`, without the /2 because only the
  * sign is ever used. */
 inline float area_tri_signed_v2_alt_2x(const float* v1, const float* v2, const float* v3) {

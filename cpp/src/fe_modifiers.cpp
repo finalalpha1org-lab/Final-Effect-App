@@ -810,10 +810,6 @@ inline float triangleBoxDistanceSq(const Vec3& p, const Vec3& a, const Vec3& b, 
   return dx * dx + dy * dy + dz * dz;
 }
 
-inline uint32_t readTriIndex(const uint32_t* idx, uint32_t tri, uint32_t corner) {
-  return idx ? idx[tri * 3u + corner] : tri * 3u + corner;
-}
-
 int32_t latticeCageFromBounds(uint32_t nx, uint32_t ny, uint32_t nz, float padRatio) {
   nx = nx < 1u ? 1u : (nx > 4u ? 4u : nx);
   ny = ny < 1u ? 1u : (ny > 4u ? 4u : ny);
@@ -1661,6 +1657,18 @@ void boolCutTriangle(const Vec3& p0, const Vec3& p1, const Vec3& p2,
       emit(tri, uvs);
     }
   }
+}
+
+/* Screw's rotation helper. A C-linkage function may not return a C++ class, and
+   anything declared inside the extern "C" block below inherits that linkage -
+   so it lives out here, at file scope, where it is ordinary C++. clang++ reports
+   this as -Wreturn-type-c-linkage; GCC and MSVC tolerated it, and with -Werror
+   that difference is the build. */
+Vec3 rotateAboutAxis(const Vec3& p, uint32_t axis, float angle) {
+  const float c = cosf(angle), sn = sinf(angle);
+  if (axis == 0u) return {p.x, p.y * c - p.z * sn, p.y * sn + p.z * c};
+  if (axis == 1u) return {p.x * c + p.z * sn, p.y, -p.x * sn + p.z * c};
+  return {p.x * c - p.y * sn, p.x * sn + p.y * c, p.z};
 }
 
 extern "C" {
@@ -3555,12 +3563,14 @@ FE_EXPORT int32_t fe_mod_decimate_collapse(float ratio, int32_t preserve_boundar
     const float eps = 1e-4f;
     const float inv = 1.0f / eps;
     const uint32_t hcap = nextPow2(v * 2u + 8u);
-    int32_t* head = modArray<int32_t>(hcap);
+    /* Not `head`: the collapse loop above already has a per-vertex head table by
+       that name, and /W4 treats the shadow as a warning. */
+    int32_t* symHead = modArray<int32_t>(hcap);
     int32_t* chain = modArray<int32_t>(v);
     int32_t* cell = modArray<int32_t>(v * 3u);
     mirrorV = modArray<int32_t>(v);
-    if (!head || !chain || !cell || !mirrorV) return -2;
-    for (uint32_t i = 0; i < hcap; ++i) head[i] = -1;
+    if (!symHead || !chain || !cell || !mirrorV) return -2;
+    for (uint32_t i = 0; i < hcap; ++i) symHead[i] = -1;
     for (uint32_t i = 0; i < v; ++i) {
       const Vec3 p = readPos(pos, i);
       const int32_t cx = static_cast<int32_t>(floorf(p.x * inv));
@@ -3570,8 +3580,8 @@ FE_EXPORT int32_t fe_mod_decimate_collapse(float ratio, int32_t preserve_boundar
       const uint32_t h = hashU32(static_cast<uint32_t>(cx) * 73856093u ^
                                  static_cast<uint32_t>(cy) * 19349663u ^
                                  static_cast<uint32_t>(cz) * 83492791u) & (hcap - 1u);
-      chain[i] = head[h];
-      head[h] = static_cast<int32_t>(i);
+      chain[i] = symHead[h];
+      symHead[h] = static_cast<int32_t>(i);
     }
     const float eps2 = eps * eps;
     for (uint32_t i = 0; i < v; ++i) {
@@ -3593,7 +3603,7 @@ FE_EXPORT int32_t fe_mod_decimate_collapse(float ratio, int32_t preserve_boundar
             const uint32_t h = hashU32(static_cast<uint32_t>(base[0] + dx) * 73856093u ^
                                        static_cast<uint32_t>(base[1] + dy) * 19349663u ^
                                        static_cast<uint32_t>(base[2] + dz) * 83492791u) & (hcap - 1u);
-            for (int32_t j = head[h]; j >= 0; j = chain[j]) {
+            for (int32_t j = symHead[h]; j >= 0; j = chain[j]) {
               if (cell[j * 3] != base[0] + dx || cell[j * 3 + 1] != base[1] + dy ||
                   cell[j * 3 + 2] != base[2] + dz) continue;
               const float d = length_sq(readPos(pos, static_cast<uint32_t>(j)) - m);
@@ -4288,12 +4298,13 @@ FE_EXPORT int32_t fe_mod_decimate_planar(float angle_limit_deg, int32_t dissolve
         for (uint32_t i = 0; i < ringLen; ++i) {
           const uint32_t cur = loopVerts[i];
           const uint32_t prev = loopVerts[(i + ringLen - 1u) % ringLen];
-          const uint32_t next = loopVerts[(i + 1u) % ringLen];
+          /* `next` is already the ear-clip's next-corner table in this scope. */
+          const uint32_t nextVert = loopVerts[(i + 1u) % ringLen];
           bool drop = false;
           if (!vertMulti[cur] && out + (ringLen - i) > 3u) {
             const Vec3 pPrev = readPos(g_s.inPos, prev);
             const Vec3 pCur = readPos(g_s.inPos, cur);
-            const Vec3 pNext = readPos(g_s.inPos, next);
+            const Vec3 pNext = readPos(g_s.inPos, nextVert);
             const Vec3 dIn = pCur - pPrev, dOut = pNext - pCur;
             const float lenIn2 = length_sq(dIn), lenOut2 = length_sq(dOut);
             if (lenIn2 > 0.0f && lenOut2 > 0.0f) {
@@ -5094,13 +5105,6 @@ bool csrTranspose(const Csr& a, Csr& out) {
  * layout - this pipeline carries one UV per vertex, so the generated UVs are
  * the step (u) and the distance along the profile (v).
  * ========================================================================= */
-Vec3 rotateAboutAxis(const Vec3& p, uint32_t axis, float angle) {
-  const float c = cosf(angle), sn = sinf(angle);
-  if (axis == 0u) return {p.x, p.y * c - p.z * sn, p.y * sn + p.z * c};
-  if (axis == 1u) return {p.x * c + p.z * sn, p.y, -p.x * sn + p.z * c};
-  return {p.x * c - p.y * sn, p.x * sn + p.y * c, p.z};
-}
-
 /* =========================================================================
  * Build - ported from MOD_build.cc
  *
