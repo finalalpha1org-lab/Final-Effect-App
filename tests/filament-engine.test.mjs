@@ -238,3 +238,76 @@ test('every studio the shell builds survives a control it does not have', () => 
   const assignAt = after.indexOf('shadingSel.onchange');
   assert.ok(assignAt > guardAt, 'the handler must be assigned inside the guard, not before it');
 });
+
+/* ---------------------------------------------------------------------------
+ * The bundle: why Filament never started.
+ *
+ * The engine was wired correctly and still failed on every device, because the
+ * Emscripten factory and the JS helper classes are two different objects. The
+ * factory resolves to a module carrying RawEngine and the enums; `Engine.create`
+ * and the View/Scene sugar live on the factory function and only reach the
+ * module when the official wrapper merges the two - which is one of the things
+ * `Filament.init` does, and the one thing a hand-rolled loader leaves out.
+ * `Engine.create` was undefined, so `renderFilamentPreview` threw before it drew
+ * a single frame.
+ *
+ * These tests load the real bundle and assert on the real runtime. That is
+ * possible here because loading wasm needs no GPU - only Engine.create does.
+ * ------------------------------------------------------------------------- */
+
+test('the bundle loads the real Filament runtime with its helper classes attached', async () => {
+  const vm = await import('node:vm');
+  const { readFileSync: read } = await import('node:fs');
+  const sandbox = {
+    console, setTimeout, clearTimeout, performance,
+    TextDecoder, TextEncoder, WebAssembly, URL,
+    atob: (s) => Buffer.from(s, 'base64').toString('binary'),
+  };
+  const context = vm.createContext(sandbox);
+  vm.runInContext(read('filament-bundle.js', 'utf8'), context, { filename: 'filament-bundle.js' });
+
+  assert.ok(context.FEFilamentBundle, 'the bundle must publish FEFilamentBundle');
+  assert.equal(context.FEFilamentBundle.offline, true, 'and it carries its own runtime');
+
+  const module = await context.FEFilamentBundle.load();
+  /* The kernel side. */
+  for (const name of ['Engine', 'EntityManager', 'LightManager', 'Camera$Fov', 'View', 'Scene', 'Renderer']) {
+    assert.equal(typeof module[name], 'function', `the runtime did not export ${name}`);
+  }
+  /* And the half that was missing. This is the assertion that would have caught
+     the original bug: everything above was already true while the engine could
+     not start. */
+  assert.equal(typeof module.Engine.create, 'function',
+    'Engine.create is attached by loadClassExtensions; without it the engine cannot start');
+  assert.equal(typeof module.LightManager.Builder, 'function', 'and so is the light builder');
+  assert.equal(typeof module.View.prototype.setViewport, 'function', 'and the viewport sugar');
+});
+
+test('the bundle is the same bytes as the vendored wasm, and needs no fetch', () => {
+  const wasm = readFileSync('vendor/filament/filament.wasm');
+  const bundle = readFileSync('filament-bundle.js', 'utf8');
+  const literal = bundle.slice(bundle.indexOf('var WASM_BASE64 ='), bundle.indexOf('function decodeBase64'));
+  const value = eval(literal.replace('var WASM_BASE64 =', '').replace(/;\s*$/, ''));
+  assert.equal(Buffer.from(value, 'base64').compare(wasm), 0,
+    'the bundle must carry the vendored wasm byte for byte');
+
+  /* The engine was told it needed a network. It does not. */
+  const engine = readFileSync('render-filament.js', 'utf8');
+  assert.ok(!/fetch\(FILES\.wasm\)/.test(engine), 'the studio must not fetch the wasm any more');
+  assert.match(engine, /filament-bundle\.js/, 'it loads the bundle instead');
+  assert.match(engine, /script\.onerror = \(\) => resolve\(null\)/,
+    'and a missing bundle falls back rather than failing the render');
+});
+
+test('the bundle stays off the critical path', () => {
+  const html = readFileSync('index.html', 'utf8');
+  /* A 5.4 MB script tag in the page would be paid by every visit, including the
+     ones that never open Filament. It is injected on first use instead. */
+  assert.ok(!html.includes('src="filament-bundle.js"'), 'the bundle must not be a script tag in the page');
+  const engine = readFileSync('render-filament.js', 'utf8');
+  assert.match(engine, /script\.src = 'filament-bundle\.js'/, 'it is injected when the engine is asked for');
+
+  /* And a deploy has to ship it. */
+  const build = readFileSync('scripts/build.mjs', 'utf8');
+  assert.match(build, /"filament-bundle\.js"/, 'the build must copy the bundle into build/client');
+});

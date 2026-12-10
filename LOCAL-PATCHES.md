@@ -1480,3 +1480,39 @@ switch clears the tool first. `BY_ID.get(null)` is a Map miss, so nothing
 downstream has to change.
 
 697 tests pass.
+
+### Local fix: Filament could not start, and now carries its own runtime
+
+**Why it never started.** The studio, the canvas, the routing and the select were
+all wired correctly. The engine threw before it drew a frame, because an
+Emscripten build is two objects and this loader treated it as one.
+
+`filament.js` defines `Filament`, a factory. Awaiting that factory gives you the
+*module*: `RawEngine`, `EntityManager`, and the enums (`Camera$Fov`,
+`LightManager$Type`, `VertexAttribute`). But `Engine.create`, `View.setViewport`
+and the rest of the sugar the viewer calls are attached to the **factory
+function**, not to the module, by `loadClassExtensions()` — and the official
+entry point runs that only after merging the two. The loader called the factory,
+checked `mod.Engine`, found it (it is real), and then called
+`Filament.Engine.create(canvas)` — which was `undefined`. The await threw, the
+status line said "Filament failed", and the canvas stayed empty.
+
+`Engine.create` is the assertion that catches this, and it is now the first line
+of the bundle: `typeof module.Engine.create === 'function'`.
+
+**One file, no network.** `filament-bundle.js` (5.4 MB, gzips to 2.5 MB) carries
+the glue and the wasm together — the wasm base64-encoded, byte-identical to
+`vendor/filament/filament.wasm` (a test asserts the comparison). Selecting
+Filament no longer waits on a 3.5 MB download, and it works on an offline page
+and in the portable build, which the old code refused to do by design.
+
+It is **not** a `<script>` tag in `index.html`: a 5.4 MB file paid by every
+visit, including the ones that never open Filament, is the wrong trade. It is
+injected on first use and falls back to the two loose files if it is missing.
+
+Loose `vendor/filament/*` stays as the license-carrying original the bundle is
+built from.
+
+700 tests pass, three of them new: the real runtime loads with `Engine.create`
+attached, the bundle's bytes match the vendored wasm, and the bundle is lifted
+out of the critical path but still shipped by the build.

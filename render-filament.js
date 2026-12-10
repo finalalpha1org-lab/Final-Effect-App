@@ -31,10 +31,10 @@
 (function (global) {
   'use strict';
 
-  const FILES = {
-    js: 'vendor/filament/filament.js',
-    wasm: 'vendor/filament/filament.wasm',
-  };
+  /* One file, no network. `filament-bundle.js` carries both the Emscripten glue
+     and the wasm, base64-encoded, so the first use of this engine has nothing
+     to download. The two loose files under vendor/filament are still what the
+     bundle is built from and stay as the license-carrying originals. */
 
   /* ---- loading --------------------------------------------------------- */
 
@@ -47,27 +47,54 @@
   function loadRuntime() {
     if (runtimePromise) return runtimePromise;
     runtimePromise = (async () => {
-      if (typeof fetch !== 'function') {
-        throw new Error('Filament needs a network connection to download its runtime once.');
-      }
-      const factory = await loadFactoryScript();
-      const response = await fetch(FILES.wasm);
-      if (!response.ok) {
-        throw new Error(`Could not download the Filament runtime (${response.status}).`);
-      }
-      const wasmBinary = new Uint8Array(await response.arrayBuffer());
-      const mod = {
-        wasmBinary,
-        locateFile: (path) => path,
-        print: () => {}, printErr: () => {},
-      };
-      const ready = factory(mod);
-      if (ready && typeof ready.then === 'function') await ready;
-      if (!mod.Engine) throw new Error('Filament loaded but exported no Engine.');
-      return mod;
+      const bundle = await loadBundleScript();
+      if (bundle && typeof bundle.load === 'function') return bundle.load();
+      /* No bundle on the page. Fall back to the loose files, which is what a
+         development checkout without a build step looks like. It costs two
+         requests and it is still better than an engine that refuses to start. */
+      return loadLoose();
     })();
     runtimePromise.catch(() => { runtimePromise = null; });
     return runtimePromise;
+  }
+
+  /* The bundle is 5.4 MB of text. A <script> tag for it in index.html would be
+     that much on every visit, including the visits that never open Filament -
+     so it is injected here, once, when the engine is actually asked for. */
+  function loadBundleScript() {
+    if (global.FEFilamentBundle) return Promise.resolve(global.FEFilamentBundle);
+    if (typeof document === 'undefined') return Promise.resolve(null);
+    return new Promise((resolve) => {
+      const script = document.createElement('script');
+      script.src = 'filament-bundle.js';
+      script.async = true;
+      script.onload = () => resolve(global.FEFilamentBundle || null);
+      /* A missing bundle is not a failure: `loadLoose` is the fallback. */
+      script.onerror = () => resolve(null);
+      document.head.appendChild(script);
+    });
+  }
+
+  async function loadLoose() {
+    const factory = await loadFactoryScript();
+    const response = await fetch('vendor/filament/filament.wasm');
+    if (!response.ok) {
+      throw new Error(`Could not download the Filament runtime (${response.status}).`);
+    }
+    const wasmBinary = new Uint8Array(await response.arrayBuffer());
+    const mod = { wasmBinary, locateFile: (path) => path, print: () => {}, printErr: () => {} };
+    const ready = factory(mod);
+    const module = ready && typeof ready.then === 'function' ? await ready : mod;
+    /* Same merge the bundle performs; see filament-bundle.js for why it is
+       needed and why it runs on both halves. */
+    Object.assign(module, factory);
+    Object.assign(factory, module);
+    if (typeof factory.loadClassExtensions === 'function') factory.loadClassExtensions();
+    Object.assign(module, factory);
+    if (!module.Engine || typeof module.Engine.create !== 'function') {
+      throw new Error('Filament loaded but exported no Engine.');
+    }
+    return module;
   }
 
   /* The glue script. A <script> tag would load it on every visit, which is
@@ -268,6 +295,9 @@
     loadRuntime,
     /* Reported by the UI so the standalone build can say "not available
        offline" before someone waits for a download that cannot happen. */
-    available: () => !global.__FE_STANDALONE__ || typeof fetch === 'function',
+    /* The bundle carries its own runtime, so the engine is available on an
+       offline page, a file:// standalone, and a phone on a slow connection.
+       Only a checkout with no bundle and no fetch cannot start. */
+    available: () => Boolean(global.FEFilamentBundle) || typeof fetch === 'function',
   };
 })(typeof window !== 'undefined' ? window : globalThis);
