@@ -92,7 +92,7 @@ void normal_matrix(const double* m, double* n) {
   const double g = m[8], h = m[9], i = m[10];
   const double A = e * i - f * h, B = f * g - d * i, C = d * h - e * g;
   const double det = a * A + b * B + c * C;
-  if (det == 0.0 || !isfinitef(det)) {
+  if (det == 0.0 || !fe::isfinite_d(det)) {
     n[0] = 1.0; n[1] = 0.0; n[2] = 0.0;
     n[3] = 0.0; n[4] = 1.0; n[5] = 0.0;
     n[6] = 0.0; n[7] = 0.0; n[8] = 1.0;
@@ -150,8 +150,8 @@ void bake_block(const double* m, const double* nm, uint32_t vertex_base) {
       const double oz = nm[6] * nx + nm[7] * ny + nm[8] * nz;
       /* Math.hypot(...) || 1: a zero-length normal stays zero, it is not
        * divided by a zero length. */
-      double len = __builtin_sqrt(ox * ox + oy * oy + oz * oz);
-      if (!(len > 0.0) || !isfinitef(len)) len = 1.0;
+      double len = fe::hardware_sqrt(ox * ox + oy * oy + oz * oz);
+      if (!(len > 0.0) || !fe::isfinite_d(len)) len = 1.0;
       float* ndst = g_out_nrm.ptr + static_cast<size_t>(vertex_base + i) * 3;
       ndst[0] = static_cast<float>(ox / len);
       ndst[1] = static_cast<float>(oy / len);

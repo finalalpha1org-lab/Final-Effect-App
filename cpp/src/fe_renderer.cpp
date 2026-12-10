@@ -598,9 +598,12 @@ static void build_bloom_pyramid(const float* linear_rgb, uint32_t w, uint32_t h,
   uint32_t bh = h >> 2u;
   if (bw < 1) bw = 1;
   if (bh < 1) bh = 1;
+  /* Integer halving, floored at 1. Written through fe::maxf it was a float
+     result assigned back into a uint32_t - C4244 on MSVC, and a rounding choice
+     made by the compiler on the other three. */
   while (bw * bh > kMaxBloomDim) {
-    bw = fe::maxf(1.0f, static_cast<float>(bw >> 1u));
-    bh = fe::maxf(1.0f, static_cast<float>(bh >> 1u));
+    bw = (bw >> 1u) < 1u ? 1u : (bw >> 1u);
+    bh = (bh >> 1u) < 1u ? 1u : (bh >> 1u);
   }
   out_bw = bw;
   out_bh = bh;

@@ -234,7 +234,10 @@
     '🟠': 'dot', '🟡': 'dot', '🔴': 'dot', '⚪': 'dot', '⚫': 'dot', '⚡': 'bolt', '💤': 'moon',
     '✋': 'pin', '🖐': 'pin', '👆': 'pin', '⇧': 'arrowUp', '→': 'arrowRight', '←': 'arrowRight',
     '▼': 'chevronDown', '▶︎': 'play', '⛶': 'grid', '◼': 'stop', '◻': 'shape', '●': 'dot',
-    '✦': 'sparkle', '✧': 'sparkle', '⚑': 'pin', '🏷': 'pin', '🧮': 'ruler', '🪶': 'pen'
+    '✦': 'sparkle', '✧': 'sparkle', '⚑': 'pin', '🏷': 'pin', '🧮': 'ruler', '🪶': 'pen',
+    /* Filament's studio card. A sun, because that is what the product uses, and
+       it must not fall back to the sparkle every unknown glyph gets. */
+    '🔆': 'sun', '☀': 'sun', '🌞': 'sun', '🔅': 'sun'
   };
 
   const SKIP_PARENTS = new Set(['OPTION', 'TEXTAREA', 'SCRIPT', 'STYLE', 'TITLE', 'NOSCRIPT']);

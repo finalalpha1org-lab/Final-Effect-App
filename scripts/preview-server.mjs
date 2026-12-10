@@ -69,7 +69,34 @@ function resolveAsset(urlPath) {
   return null;
 }
 
+/* The dev server's one job beyond serving files: say whether the C++ artifact
+   on disk has changed since the page loaded it. The page polls this and swaps
+   its wasm instance in place, which is how a C++ edit lands without a reload.
+   It only exists here - a production host has no such route, so the page's
+   first probe 404s and the watch stops by itself. */
+function engineStamp() {
+  const candidates = [path.join(ROOT, "wasm", "fe_core_engine.wasm"), path.join(ROOT, "fe_core_engine.wasm")];
+  let best = null;
+  for (const candidate of candidates) {
+    if (!existsSync(candidate)) continue;
+    const stat = statSync(candidate);
+    if (!best || stat.mtimeMs > best.builtAt) best = { builtAt: stat.mtimeMs, bytes: stat.size, file: path.relative(ROOT, candidate) };
+  }
+  return best;
+}
+
 const server = http.createServer((req, res) => {
+  if ((req.url || "").split("?")[0] === "/__engine-stamp") {
+    const stamp = engineStamp();
+    res.writeHead(stamp ? 200 : 404, {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store",
+      "Access-Control-Allow-Origin": "*",
+    });
+    res.end(JSON.stringify(stamp || { error: "no artifact" }));
+    return;
+  }
+
   if (req.method === "OPTIONS") {
     res.writeHead(204, {
       "Access-Control-Allow-Origin": "*",
@@ -117,4 +144,4 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   });
 }
 
-export { server, resolveAsset };
+export { server, resolveAsset, engineStamp };

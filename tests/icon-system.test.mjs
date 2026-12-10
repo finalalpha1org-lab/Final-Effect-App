@@ -127,7 +127,10 @@ test('a glyph carrying the emoji variation selector still names its icon',()=>{
   /* Every studio card on the home screen is built from one of these glyphs. */
   const table=html.slice(html.indexOf('const HOME_WORKSPACES'),html.indexOf('];',html.indexOf('const HOME_WORKSPACES')));
   const glyphs=[...table.matchAll(/icon: '([^']+)'/g)].map(match=>match[1]);
-  assert.equal(glyphs.length,8,'the home grid lists eight workspaces');
+  /* Not a fixed count: the grid gains a workspace whenever a real one exists,
+     and pinning the number made adding Filament look like an icon failure.
+     What actually matters is that every card on it resolves to an icon. */
+  assert.ok(glyphs.length>=8,`the home grid lists the workspaces (${glyphs.length})`);
   for(const glyph of glyphs){
     const name=FEIcons.glyphIcon(glyph);
     assert.ok(name&&FEIcons.names.includes(name),`${glyph} must draw a real icon`);

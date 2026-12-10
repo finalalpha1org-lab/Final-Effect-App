@@ -6,31 +6,90 @@ on:
     paths:
       - 'cpp/**'
       - 'CMakeLists.txt'
+      - 'cmake/**'
       - '.github/workflows/build-cpp-core.yml'
   pull_request:
     paths:
       - 'cpp/**'
       - 'CMakeLists.txt'
+      - 'cmake/**'
   workflow_dispatch:
 
 jobs:
-  cpp-core-engine:
+  # The engine is built by four toolchains and they must all agree. This job is
+  # the matrix: the same CMakeLists.txt, the same cpp/sources.cmake, a different
+  # compiler per cell. MSVC is a first-class target, not a "should work".
+  native:
+    name: Native (${{ matrix.os }}, ${{ matrix.cxx }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, cxx: g++,     cc: gcc }
+          - { os: ubuntu-latest, cxx: clang++, cc: clang }
+          - { os: macos-latest,  cxx: clang++, cc: clang }
+          - { os: windows-latest, cxx: cl,     cc: cl }   # MSVC, Ninja generator
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Configure
+        run: >
+          cmake -S . -B build-native
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
+          -DCMAKE_C_COMPILER=${{ matrix.cc }}
+          -DFE_WARNINGS_AS_ERRORS=ON
+
+      # A failing build has to say why on the run page. `actions/jobs/<id>/logs`
+      # answers with a redirect to blob storage that some clients cannot reach,
+      # and "Build failed" with no message is not diagnosable. Each diagnostic
+      # is re-emitted as a workflow annotation, which the checks API returns.
+      - name: Build
+        shell: bash
+        run: |
+          set -o pipefail
+          if cmake --build build-native --config Release --parallel 4 2>&1 | tee build.log; then
+            exit 0
+          fi
+          # Annotate the first distinct diagnostics; a hundred of them is a log,
+          # not a summary, and the log is on the run page for the rest. Warnings
+          # are included because /WX turns one into the C2220 that stops the
+          # build, and the C2220 alone names a line without saying why.
+          grep -E "error C[0-9]+|warning C[0-9]+|error LNK|fatal error" build.log \
+            | sed -E 's/ \[[^]]*\.vcxproj\]$//' \
+            | sort -u | head -6 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+          exit 1
+
+      - name: Test
+        run: ctest --test-dir build-native -C Release --output-on-failure
+
+  wasm:
+    name: Freestanding wasm32 artifact
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v6
+      - uses: actions/checkout@v6
 
-      - name: Build & run native C++20 Core Engine unit tests
+      # The canonical artifact build: every source, the export list, and a
+      # freestanding check (0 imports). It also refuses a source list that has
+      # drifted from cpp/sources.cmake, which is the one way the browser and
+      # native builds could disagree about which kernels exist.
+      - name: Compile and validate
         run: |
-          cmake -S . -B build-native -DCMAKE_BUILD_TYPE=Release
-          cmake --build build-native --parallel 2
-          ctest --test-dir build-native --output-on-failure
-
-      - name: Compile freestanding WebAssembly artifact via Clang/Zig
-        run: |
-          # Build through the canonical script: it compiles *every* source file
-          # and validates the required export list, so a partial source list can
-          # never ship an engine that is missing the modifier/volume ABI.
-          pip install ziglang
+          # Pinned. The step below fails if the rebuild is not byte-identical to
+          # the committed artifact, and a compiler upgrade changes the bytes of
+          # a perfectly correct build - which turned this check from "the
+          # artifact is stale" into "zig got newer". The version here has to be
+          # the version the artifact was built with; bump both together.
+          pip install "ziglang==0.17.1"
           python3 -m ziglang version
           node scripts/build-cpp-wasm.mjs
+
+      - name: The artifact is the one in the repository
+        run: |
+          # A rebuild that changes the bytes means the checked-in artifact was
+          # stale. It is allowed to differ only if the sources were touched,
+          # which in CI they never are.
+          git diff --exit-code -- wasm/fe_core_engine.wasm cpp/sources.cmake

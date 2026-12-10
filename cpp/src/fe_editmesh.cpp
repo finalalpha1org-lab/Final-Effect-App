@@ -308,7 +308,7 @@ void putU32(uint8_t*& p, uint32_t v) {
 
 void putFloat(uint8_t*& p, float v) {
   uint32_t bits;
-  __builtin_memcpy(&bits, &v, 4);
+  bits = fe::float_bits(v);
   putU32(p, bits);
 }
 
@@ -322,7 +322,7 @@ uint32_t getU32(const uint8_t*& p) {
 float getFloat(const uint8_t*& p) {
   const uint32_t bits = getU32(p);
   float v;
-  __builtin_memcpy(&v, &bits, 4);
+  v = fe::bits_float(bits);
   return v;
 }
 
@@ -3292,6 +3292,15 @@ FE_EXPORT uint32_t fe_edit_mark_seam(uint32_t on) {
 FE_EXPORT uint32_t fe_edit_sharp_count(void) { return g_sharp.n; }
 FE_EXPORT uint32_t fe_edit_seam_count(void) { return g_seams.n; }
 
+/* The two endpoint arrays of the tagged edges, so the shell can carry them out
+   of the edit session and onto the object (userData.feSharpEdges) where a
+   modifier session can read them. The pairs are already stored as (a,b) with
+   a < b by pairSet, but a consumer should not have to know that. */
+FE_EXPORT const uint32_t* fe_edit_sharp_a_ptr(void) { return g_sharp.a; }
+FE_EXPORT const uint32_t* fe_edit_sharp_b_ptr(void) { return g_sharp.b; }
+FE_EXPORT const uint32_t* fe_edit_seam_a_ptr(void) { return g_seams.a; }
+FE_EXPORT const uint32_t* fe_edit_seam_b_ptr(void) { return g_seams.b; }
+
 FE_EXPORT uint32_t fe_edit_recalc_normals(uint32_t outside) {
   /* Make winding consistent across every connected component, then flip a
      component if its signed volume points inwards. */
@@ -3651,8 +3660,14 @@ FE_EXPORT int32_t fe_edit_gizmo_begin(const float* clip, float cx, float cy, flo
   GZ.applied = 0.0f;
   float tipDepth = 0.0f, pivotDepth = 0.0f;
   GZ.startT = axisParam(clip, aspect, GZ.pivot, GZ.size, handle, cx, cy, tipDepth, pivotDepth);
-  float px, py, pd;
-  projectLocal(clip, GZ.pivot[0], GZ.pivot[1], GZ.pivot[2], px, py, pd);
+  float px = 0.0f, py = 0.0f, pd = 0.0f;
+  /* projectLocal() writes nothing and returns false when the pivot is at or
+     behind the eye. Reading px/py anyway is an uninitialized read, and the
+     gizmo would then start from a garbage angle. Nothing to drag from there. */
+  if (!projectLocal(clip, GZ.pivot[0], GZ.pivot[1], GZ.pivot[2], px, py, pd)) {
+    GZ.active = false;
+    return -1;
+  }
   const float mx = cx * aspect - px * aspect, my = cy - py;
   GZ.startAngle = fe::atan2f(my, mx);
   GZ.startDist = fe::sqrtf(mx * mx + my * my);
@@ -3668,8 +3683,8 @@ FE_EXPORT int32_t fe_edit_gizmo_begin(const float* clip, float cx, float cy, flo
    out[0] accumulated value, out[1] handle, out[2] space. */
 FE_EXPORT int32_t fe_edit_gizmo_drag(const float* clip, float cx, float cy, float aspect, float* out) {
   if (!GZ.active || GZ.handle < 0 || !clip || M.nv == 0) return -1;
-  float px, py, pd;
-  projectLocal(clip, GZ.pivot[0], GZ.pivot[1], GZ.pivot[2], px, py, pd);
+  float px = 0.0f, py = 0.0f, pd = 0.0f;
+  if (!projectLocal(clip, GZ.pivot[0], GZ.pivot[1], GZ.pivot[2], px, py, pd)) return -1;
   const float mx = cx * aspect - px * aspect, my = cy - py;
   const uint32_t axis = transformAxis(GZ.handle, GZ.space);
   if (GZ.space == 0u) {

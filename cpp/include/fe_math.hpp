@@ -4,6 +4,8 @@
 #include <stdint.h>
 #include <stddef.h>
 
+#include "fe_portable.hpp"
+
 namespace fe {
 
 constexpr float kPi      = 3.14159265358979323846f;
@@ -14,16 +16,27 @@ constexpr float kDeg2Rad = kPi / 180.0f;
 constexpr float kRad2Deg = 180.0f / kPi;
 constexpr float kEps     = 1e-6f;
 
-/* ---- Hardware-intrinsic & freestanding-safe scalar math ---- */
-inline float absf(float x)   { return __builtin_fabsf(x); }
-inline float sqrtf(float x)  { return x > 0.0f ? __builtin_sqrtf(x) : 0.0f; }
-inline float floorf(float x) { return __builtin_floorf(x); }
-inline float ceilf(float x)  { return __builtin_ceilf(x); }
-inline bool  isfinitef(float x) { return __builtin_isfinite(x); }
+/* ---- Hardware-intrinsic & freestanding-safe scalar math ----
+   absf/isfinitef come from fe_portable.hpp, which is where the compiler
+   vocabulary lives; sqrtf/floorf/ceilf are written out so the negative and
+   rounding behaviour is the engine's own decision rather than the C library's
+   (the wasm build has no C library). */
+inline float sqrtf(float x)  { return x > 0.0f ? hardware_sqrtf(x) : 0.0f; }
+inline float floorf(float x) { return static_cast<float>(hardware_floor(static_cast<double>(x))); }
+inline float ceilf(float x)  { return static_cast<float>(hardware_ceil(static_cast<double>(x))); }
 
 inline float minf(float a, float b) { return a < b ? a : b; }
 inline float maxf(float a, float b) { return a > b ? a : b; }
 inline float clampf(float x, float lo, float hi) { return x < lo ? lo : (x > hi ? hi : x); }
+/* C's fmodf: the remainder keeps the sign of the dividend. Needed because
+   MOD_wave.cc's cyclic mode wraps with fmodf, whose result for a negative
+   amplitude differs from a floor-modulo by a whole period. */
+inline float fmodf(float a, float b) {
+  if (b == 0.0f) return 0.0f;
+  const float r = a - b * floorf(a / b);
+  if (r != 0.0f && ((a < 0.0f) != (b < 0.0f))) return r - b;
+  return r;
+}
 inline float lerpf(float a, float b, float t) { return a + (b - a) * t; }
 inline float smoothstepf(float e0, float e1, float x) {
   const float d = e1 - e0;
@@ -66,16 +79,8 @@ inline float atan2f(float y, float x) {
 }
 
 /* IEEE-754 bit-cast helpers for fast exp2/log2/pow */
-inline uint32_t float_to_bits(float f) {
-  uint32_t u;
-  __builtin_memcpy(&u, &f, sizeof(u));
-  return u;
-}
-inline float bits_to_float(uint32_t u) {
-  float f;
-  __builtin_memcpy(&f, &u, sizeof(f));
-  return f;
-}
+inline uint32_t float_to_bits(float f) { return float_bits(f); }
+inline float bits_to_float(uint32_t u) { return bits_float(u); }
 
 inline float exp2f(float x) {
   x = clampf(x, -126.0f, 126.0f);
@@ -271,7 +276,10 @@ struct RNG {
     state = oldstate * 6364136223846793005ULL + inc;
     uint32_t xorshifted = static_cast<uint32_t>(((oldstate >> 18u) ^ oldstate) >> 27u);
     uint32_t rot = static_cast<uint32_t>(oldstate >> 59u);
-    return (xorshifted >> rot) | (xorshifted << ((-rot) & 31u));
+    /* `(32u - rot) & 31u`, not `(-rot) & 31u`: the two are the same rotation for
+       every rot in 0..63, but unary minus on an unsigned type is C4146, which
+       /W4 makes an error. Only MSVC says so; the other three accept it. */
+    return (xorshifted >> rot) | (xorshifted << ((32u - rot) & 31u));
   }
 
   float next_f01() {

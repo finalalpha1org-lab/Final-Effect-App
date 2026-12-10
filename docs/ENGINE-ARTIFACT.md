@@ -25,12 +25,24 @@ is the contract below.
 | `volumetrics` | `fe_vol_init`, `fe_vol_step`, `fe_vol_surface`, `fe_vol_stats_ptr`, `fe_vol_density_ptr`, `fe_vol_grid_size` |
 | `modifiers` | `fe_mod_begin`, `fe_mod_subdivide`, `fe_mod_lattice_apply`, `fe_mod_shrinkwrap` |
 | `simulation` | `fe_sim_bake_compress`, `fe_sim_xpbd_deformable_step`, `fe_sim_liquid_pbf_step`, `fe_sim_pyro_step` |
+| `triangulate` | `fe_polyfill_begin`, `fe_polyfill_build`, `fe_polyfill_positions_ptr`, `fe_polyfill_ring_ptr`, `fe_polyfill_start_ptr`, `fe_polyfill_tris_ptr`, `fe_polyfill_quad_count`, `fe_polyfill_ngon_count`, `fe_polyfill_max_vertices`, `fe_polyfill_max_corners`, `fe_polyfill_max_faces`, `fe_polyfill_max_face_verts` |
+| `flip-liquid` | `fe_flip_begin`, `fe_flip_step`, `fe_flip_grid_nx`, `fe_flip_grid_ny`, `fe_flip_grid_nz`, `fe_flip_cell_size`, `fe_flip_cell_count` |
 | `export` | `fe_export_bake`, `fe_export_bake_instanced`, `fe_zip_crc32`, `fe_volatlas_pack`, `fe_volatlas_sample`, `fe_volatlas_parse_library`, `fe_writer_obj_mesh`, `fe_writer_mtl_material` |
 | `render-maths` | `fe_taa_halton`, `fe_taa_jitter`, `fe_taa_project`, `fe_color_blackbody_rgb`, `fe_color_blackbody_lut` |
 | `edit-mode` | `fe_edit_upload`, `fe_edit_build_render`, `fe_edit_pick`, `fe_edit_quad_pairs_ptr`, `fe_edit_quad_pair_count`, `fe_edit_set_pick_tolerance`, `fe_edit_set_faces`, `fe_edit_face_count`, `fe_edit_tri_tag_ptr`, `fe_edit_tri_tag_count` |
+| `faces` | `fe_poly_begin`, `fe_poly_build`, `fe_poly_face_count`, `fe_poly_face_start_ptr`, `fe_poly_face_ring_ptr`, `fe_poly_edge_ptr`, `fe_poly_kind_counts_ptr`, `fe_poly_weld_rep_ptr` |
 
-The shipped build is `1202842` bytes, ABI v1, **318 exports**; every group above
-is satisfied, so `artifact.complete` is `true` and all seven benchmark rows pass.
+The shipped build is `510558` bytes, ABI v1, **382 exports**; every group above
+is satisfied, so `artifact.complete` is `true` and all eight benchmark rows pass.
+
+It is compiled with `-g0`. Zig's clang emits DWARF unless told not to, and that
+put 1.4 MB of debug sections in this file - sections the browser cannot use, and
+`.debug_line` in particular records the absolute path of the compiler's own
+include directory. That made the artifact differ between any two machines
+building identical sources, so the CI check that rebuilds it and runs
+`git diff --exit-code` could only pass on the machine that produced the
+committed file. Without debug info the artifact is roughly a quarter of its
+former size and byte-identical when rebuilt from a different checkout directory.
 
 Twenty-two of the exports are world-space baking, the volume atlas and the ZIP
 CRC (`cpp/src/fe_export.cpp`, `cpp/src/fe_volatlas.cpp`): the exporters and the
@@ -61,6 +73,18 @@ The mesh library in `index.html` is where the declarations come from; see
 Twenty of the exports are the rig (`cpp/src/fe_skin.cpp`): `fe_skin_begin`,
 `fe_skin_solve`, `fe_skin_deform`, `fe_skin_auto_weights`, the pointer getters
 and `fe_skin_bind_from_pose`. They are documented in `docs/SKELETON.md`.
+
+Twenty of them are the face law (`cpp/src/fe_poly.cpp`): `fe_poly_begin` takes a
+mesh in (positions, triangle indices, and the faces the app declared), and
+`fe_poly_build` returns the model's faces, the triangles behind each face, the
+model's edges and the weld table. Edit Mode has measured its own faces in C++ for
+a long time (`buildQuadGroups`); Object Mode's wireframe, See through view and
+selection outline used to measure them again in JavaScript (`fe-poly.js`), and
+two measurements of one law drift - a fix in one showed up as a diagonal Object
+Mode drew and Edit Mode did not. `fe-poly.js` is now the marshaller only: it
+copies the buffers in, copies the tables out and caches them on the geometry.
+`tests/fe-poly.test.mjs` and `tests/primitives-quads.test.mjs` run the module
+against the shipped artifact and pin the same face counts for both views.
 
 ## Memory: you pay for the studios you open
 
@@ -111,7 +135,32 @@ the missing exports and the **Repair Engine** button:
 re-runs the benchmark in place.
 
 If the banner survives a repair, the deployed file is old - redeploy the build
-that passes `Validated fe_core_engine.wasm (1202842 bytes, ABI v1, 318 exports)`.
+that passes `Validated fe_core_engine.wasm (510558 bytes, ABI v1, 382 exports)`.
+
+## Rebuilding while the studio runs
+
+The build is incremental. Each translation unit in `CPP_SOURCES` becomes
+`.cache/cpp-obj/<name>.o`, and a source is recompiled only when it is newer than
+its object; a change to anything under `cpp/include` invalidates every object,
+because the include graph is flat and a header edit genuinely changes them all.
+The link step is separate, so an unchanged tree costs a few milliseconds and a
+one-file edit costs about the time of that file (fe_modifiers.cpp is ~3.5 s).
+
+The cache lives in `.cache/`, not `build/`, because `scripts/build.mjs` wipes
+`build/` to start a clean client - an object cache a normal build deletes is a
+cache that never gets a second hit. `.cache/` is git-ignored.
+
+`node scripts/dev-watch-cpp.mjs` watches `cpp/src` and `cpp/include`, rebuilds
+on save (debounced, and a compile error is reported and skipped without
+touching the last good artifact), and serves the studio unless the port is
+already taken. `preview-server.mjs` exposes `/__engine-stamp` - the mtime and
+size of the artifact on disk - which `fe-hot-reload.js` polls when the page is
+opened with `?hot=1`; when the stamp moves, `FECppEngine.reload()` compiles the
+new artifact, installs it, restores the animation and slot state, and rebuilds
+the modifier stack. The scene, the materials and the camera are three.js
+objects and are not touched by any of it. On a host that does not serve the
+route the first probe 404s and the watch stops by itself, so shipping the file
+is harmless.
 
 ## Verification
 
