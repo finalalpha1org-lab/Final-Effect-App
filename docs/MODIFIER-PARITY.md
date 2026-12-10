@@ -148,8 +148,20 @@ part of the shell a vertex belongs to, not how thick it is),
 ### Edge Split — `MOD_edgesplit.cc`
 ✅ `split_angle`, `use_edge_angle`.
 
-⛔ `use_edge_sharp` (E: the toggle reaches the kernel, but no edge in this
-pipeline carries a sharp flag, so there is nothing for it to find).
+⛔ `use_edge_sharp` (E: **blocked on carriage, not on the kernel**). The reason
+recorded here before was wrong. Sharp edges exist in this pipeline:
+`cpp/src/fe_editmesh.cpp` keeps `g_sharp` / `g_seams` and exports
+`fe_edit_mark_sharp`, `fe_edit_sharp_count` and `fe_edit_seam_count`, and the
+edit session serialises both flag sets. What is missing is the last step:
+`commitToObject()` in `edit-mode.js` writes the per-face shading
+(`geometry.userData.feFaceShading`) and writes nothing for sharp or seam, so a
+modifier session - which reads the object, never the edit session - has no way
+to see them. Porting the edge-split branch against `g_sharp` is not the work;
+carrying the flags out of edit mode is, and it unblocks Weighted Normal's
+sharp-edge fan split at the same time. That is the next item.
+
+⛔ `use_smooth_shade` — same blocker: it writes `Smooth` onto the split result,
+which this pipeline keeps as a per-face flag with the same missing step.
 
 ### Subdivision Surface — `MOD_subsurf.cc`
 🟡 `levels`, `subdivision_type` (Catmull-Clark / Simple) through
