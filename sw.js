@@ -1,6 +1,6 @@
 /* Bumped whenever the shipped shell changes so installed clients drop stale
    copies of index.html / the wasm artifact on activate. */
-const CACHE_NAME = 'final-effect-cpp-v84';
+const CACHE_NAME = 'final-effect-cpp-v85';
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -13,6 +13,7 @@ const CORE_ASSETS = [
   './render-preview.js',
   './render-export.js',
   './workspace-export.js',
+  './workspace-import.js',
   './edit-mode.js',
   './volume-atlas.js',
   './volume-library.js',
@@ -33,7 +34,11 @@ const CORE_ASSETS = [
   './vendor/three/TransformControls.js',
   './vendor/three/GLTFLoader.js',
   './vendor/three/OBJLoader.js',
-  './vendor/three/RGBELoader.js'
+  './vendor/three/RGBELoader.js',
+  /* The meshopt decoder is a vendored script like the three loaders: an
+     offline install that boots without it can open ordinary glTF but not a
+     compressed one, which is the kind that most exporters produce. */
+  './vendor/meshoptimizer/meshopt_decoder.js'
 ];
 
 self.addEventListener('install', event => {

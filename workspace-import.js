@@ -140,9 +140,9 @@
     return loader;
   }
 
-  /* Draco and meshopt are optional decoders the loader reaches for only if the
-     file asks. Neither is bundled; a compressed file must fail with something a
-     person can act on rather than a stack trace from inside three. */
+  /* Draco is an optional decoder the loader reaches for only if the file asks.
+     It is not bundled, and a compressed file must fail with something a person
+     can act on rather than a stack trace from inside three. */
   function missingDecoder(what) {
     const message = `This file uses ${what} compression, which this build does not bundle yet. ` +
       `Re-export it uncompressed, or add the ${what} decoder.`;
@@ -152,12 +152,28 @@
     };
   }
 
+  /* meshopt is different: the decoder is small enough to ship (one 29 KB file,
+     wasm embedded as a string, MIT), so EXT_meshopt_compression files - which
+     is what Blender and most glTF exporters produce when told to compress -
+     just work. Returns null when the vendored file is absent, and the caller
+     falls back to the explanatory stub. */
+  function meshoptDecoder() {
+    const g = typeof globalThis !== 'undefined' ? globalThis : (typeof window !== 'undefined' ? window : {});
+    const decoder = g.MeshoptDecoder;
+    if (!decoder || !decoder.supported) return null;
+    /* decodeGltfBuffer is synchronous and takes its destination first; three
+       awaits decoder.ready itself, so nothing here has to. */
+    return decoder;
+  }
+
   async function parseGLTF(bytes, name) {
     const three = THREE();
     const Loader = requireLoader('GLTFLoader');
     const loader = new Loader();
     loader.setDRACOLoader?.(missingDecoder('Draco'));
-    loader.setMeshoptDecoder?.(missingDecoder('meshopt'));
+    const meshopt = meshoptDecoder();
+    loader.setMeshoptDecoder?.(meshopt || missingDecoder('meshopt'));
+    if (meshopt) await meshopt.ready;
     const buffer = bytes instanceof ArrayBuffer ? bytes : bytes.buffer;
     /* two API generations, both supported: r150+ has parseAsync, the vendored
        r128 has only the callback form. The page loads the vendored one, so the

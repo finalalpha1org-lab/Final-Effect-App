@@ -103,6 +103,13 @@ for (const [name, from] of THREE_VENDOR) {
   if (!existsSync(source)) throw new Error(`Vendored three.js source is missing: ${source}`);
   copyFileSync(source, `build/client/vendor/three/${name}`);
 }
+/* The meshopt decoder is a single self-contained script; it is copied next to
+   three so the page can load it with one tag, and inlined into the portable
+   build the same way the three loaders are. */
+mkdirSync("build/client/vendor/meshoptimizer", { recursive: true });
+copyFileSync("vendor/meshoptimizer/meshopt_decoder.js", "build/client/vendor/meshoptimizer/meshopt_decoder.js");
+copyFileSync("vendor/meshoptimizer/LICENSE.md", "build/client/vendor/meshoptimizer/LICENSE.md");
+
 const threeVendorSources = new Map(
   THREE_VENDOR.filter(([name]) => name.endsWith(".js")).map(([name, from]) => [name, readFileSync(threeSource(name, from), "utf8")])
 );
@@ -291,6 +298,12 @@ const standaloneAppHtml = createStandaloneAppHtml(
    inlined there even though the served app keeps it as a cacheable request. */
 function inlineVendoredThree(html) {
   let out = html;
+  /* meshopt sits outside vendor/three, so it is inlined by its own path. */
+  const meshoptTag = /<script[^>]*src=["']\.?\/?vendor\/meshoptimizer\/meshopt_decoder\.js["'][^>]*>\s*<\/script>/;
+  if (meshoptTag.test(out)) {
+    const source = readFileSync("vendor/meshoptimizer/meshopt_decoder.js", "utf8");
+    out = out.replace(meshoptTag, () => `<script>\n${source}\n</script>`);
+  }
   for (const [name, source] of threeVendorSources) {
     const escaped = name.replace(".", "\\.");
     const tag = new RegExp(`<script[^>]*src=["']\\.?/?vendor/three/${escaped}["'][^>]*>\\s*</script>`);

@@ -35,7 +35,7 @@ function importModule() {
      makes), so the fix here is a plain mutable copy, which is also what the
      browser global is. */
   const THREE_MUTABLE = { ...THREE };
-  const context = { THREE: THREE_MUTABLE, TextDecoder, console, Uint8Array, Uint32Array, Float32Array, ArrayBuffer, Promise, Error, Math };
+  const context = { THREE: THREE_MUTABLE, TextDecoder, console, Uint8Array, Uint32Array, Uint16Array, Float32Array, ArrayBuffer, DataView, Promise, Error, Math, WebAssembly };
   context.window = context;
   context.globalThis = context;
   vm.createContext(context);
@@ -43,6 +43,9 @@ function importModule() {
      the page loads. Use the vendored one so the test exercises the real file. */
   vm.runInContext(readFileSync('vendor/three/GLTFLoader.js', 'utf8'), context);
   vm.runInContext(readFileSync('vendor/three/OBJLoader.js', 'utf8'), context);
+  /* The meshopt decoder is a plain UMD script that assigns
+     self.MeshoptDecoder; loading it here is what the <script> tag does. */
+  vm.runInContext(readFileSync('vendor/meshoptimizer/meshopt_decoder.js', 'utf8'), context);
   vm.runInContext(readFileSync('workspace-import.js', 'utf8'), context);
   return context.FEWorkspaceImport;
 }
@@ -160,5 +163,74 @@ test('every vendored loader the page loads is also inlined into the portable fil
   }
   for (const needed of ['GLTFLoader.js', 'OBJLoader.js']) {
     assert.ok(referenced.includes(needed), `${needed} must be loaded, or its import format cannot work`);
+  }
+
+  /* Anything else the page loads from vendor/ is inlined by its own rule, and
+     needs the same check - a meshopt decoder left as an external src would
+     make compressed glTF work in dev and fail in the portable file. */
+  const build2 = readFileSync('scripts/build.mjs', 'utf8');
+  const inliner = build2.slice(build2.indexOf('function inlineVendoredThree'));
+  const inlinerBody = inliner.slice(0, inliner.indexOf('\n}\n'));
+  const vendorScripts = [...html.matchAll(/src="(vendor\/(?!three\/)[^"]+)"/g)].map(m => m[1]);
+  assert.ok(vendorScripts.length >= 1, 'the page loads at least one non-three vendored script');
+  for (const src of vendorScripts) {
+    /* The read has to happen in the inliner, not merely be mentioned in the
+       file: copying a file into build/client does not put it inside the
+       single-file HTML. */
+    assert.ok(inlinerBody.includes(src), `${src} is loaded but inlineVendoredThree never inlines it`);
+  }
+});
+
+test('a meshopt-compressed glTF decodes to the same geometry as the plain one', async () => {
+  /* EXT_meshopt_compression is what glTF exporters emit when told to compress,
+     so "the app cannot open compressed files" is a real hole, not a corner.
+     The fixture is built with the upstream encoder; the two files describe the
+     same quad, so equal stats is the assertion that decoding actually ran. */
+  const plain = await I.parseModel(new Uint8Array(readFileSync('tests/fixtures/quad-plain.gltf')), 'quad.gltf');
+  const packed = await I.parseModel(new Uint8Array(readFileSync('tests/fixtures/quad-meshopt.gltf')), 'quad.gltf');
+  assert.equal(packed.stats.vertices, plain.stats.vertices);
+  assert.equal(packed.stats.triangles, plain.stats.triangles);
+  assert.equal(packed.stats.triangles, 2);
+  assert.equal(packed.stats.vertices, 4);
+
+  /* Same positions, not just the same counts. */
+  const read = root => {
+    let mesh; root.traverse(o => { if (o.isMesh && !mesh) mesh = o; });
+    return [...mesh.geometry.attributes.position.array];
+  };
+  const a = read(plain.root), b = read(packed.root);
+  assert.equal(a.length, b.length);
+  for (let i = 0; i < a.length; i++) assert.ok(Math.abs(a[i] - b[i]) < 1e-6, `vertex component ${i} differs`);
+});
+
+test('the same compressed file without the decoder fails, so the previous test means something', async () => {
+  /* Guards against the fixture quietly becoming uncompressed: a decoder-less
+     context must refuse the file. Without this, the decode test would pass on a
+     plain file and never notice. */
+  const THREE_MUTABLE = { ...THREE };
+  const context = { THREE: THREE_MUTABLE, TextDecoder, console, Uint8Array, Uint32Array, Uint16Array,
+    Float32Array, ArrayBuffer, DataView, Promise, Error, Math, WebAssembly };
+  context.window = context;
+  context.globalThis = context;
+  vm.createContext(context);
+  vm.runInContext(readFileSync('vendor/three/GLTFLoader.js', 'utf8'), context);
+  vm.runInContext(readFileSync('workspace-import.js', 'utf8'), context); /* no decoder */
+  const bytes = new Uint8Array(readFileSync('tests/fixtures/quad-meshopt.gltf'));
+  await assert.rejects(() => context.FEWorkspaceImport.parseModel(bytes, 'quad.gltf'), /meshopt/i);
+});
+
+test('the offline install caches every script the page loads', async () => {
+  /* The service worker precaches CORE_ASSETS. A new <script src> that is not
+     on that list still works online and 404s from the cache when the app is
+     installed, which is the state most people run the studio in. The existing
+     check names a few files by hand; this one derives the list from index.html
+     so the next file added cannot be forgotten. */
+  const html = readFileSync('index.html', 'utf8');
+  const sw = readFileSync('sw.js', 'utf8');
+  const referenced = [...html.matchAll(/src="((?:vendor\/|\.\/)?[\w./-]+\.js)"/g)].map(m => m[1]);
+  const local = referenced.filter(src => !/^https?:/.test(src));
+  assert.ok(local.length >= 4, 'the page loads local scripts');
+  for (const src of local) {
+    assert.ok(sw.includes(`'./${src.replace(/^\.\//, '')}'`), `${src} is loaded but not precached by sw.js`);
   }
 });

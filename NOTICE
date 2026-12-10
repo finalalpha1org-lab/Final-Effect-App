@@ -19,6 +19,13 @@ Third-party components distributed with this build
 three.js (r128)                 MIT License      Copyright (c) 2010-2021 three.js authors
 three-csg-ts                    MIT License      Copyright (c) 2021 three-csg-ts contributors
   bundled into modifier-engine.js
+meshoptimizer (1.3.0)           MIT License      Copyright (c) 2016-2026 Arseny Kapoulkine
+  vendor/meshoptimizer/ - the meshopt decoder only, so that glTF files using
+  EXT_meshopt_compression can be imported. One file, wasm embedded as a string,
+  unmodified apart from a header naming its origin. It is a decoder, not a
+  renderer: the app's own render engine is untouched by it. Upstream
+  https://github.com/zeux/meshoptimizer, licence text in
+  vendor/meshoptimizer/LICENSE.md.
 
 Three.js is loaded by index.html from jsDelivr and is also bundled (via an
 alias shim) into the CSG modifier build. The MIT licence requires this notice to
