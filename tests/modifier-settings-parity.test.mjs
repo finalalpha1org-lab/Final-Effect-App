@@ -255,3 +255,33 @@ test('Mirror can flip the copies UVs, with or without UDIM tiling', () => withCo
     assert.ok(Math.abs(uvOf(tiled, n + i)[0] - want) < 1e-5, `tile ${i}: ${uvOf(tiled, n + i)[0]} != ${want}`);
   }
 }));
+
+test('every data-model blocker in the parity doc is defined, and none claims a gap that has been closed', () => {
+  /* These letters are the reason a whole feature can sit marked "impossible"
+     for months while the data model was right there. The Edge Split entry said
+     use_edge_sharp was blocked on edge flags; the flags had existed for months.
+     A stale blocker is worse than a missing one, so the list is checked against
+     the code rather than trusted. */
+  const doc = readFileSync('docs/MODIFIER-PARITY.md', 'utf8');
+  const section = doc.slice(doc.indexOf('The data-model blockers'), doc.indexOf('## Generate'));
+
+  /* Every letter used anywhere in the tables has to be defined in that list. */
+  const defined = new Set([...section.matchAll(/^- \*\*([A-Z])\*\*/gm)].map((m) => m[1]));
+  const used = new Set([...doc.matchAll(/\((V|M|E|O|A|T)\)/g)].map((m) => m[1]));
+  const undefinedCodes = [...used].filter((code) => !defined.has(code));
+  assert.deepEqual(undefinedCodes, [], `these blockers are used but never defined: ${undefinedCodes.join(', ')}`);
+
+  /* And a blocker marked closed must not still read as a gap. */
+  assert.match(section, /- \*\*V\*\*[^]*?No longer a blocker/,
+    'V was closed when userData.vertexGroups landed; the entry must say so');
+  assert.match(section, /- \*\*E\*\*[^]*?Partly gone/,
+    'E was partly closed by the sharp/seam carriage; the entry must say so');
+
+  /* The code the blockers point at has to exist. */
+  const shell = readFileSync('index.html', 'utf8');
+  assert.match(shell, /function vertexGroupMap/, 'V claims vertex groups exist - show where');
+  const geometry = readFileSync('src/modifier-geometry.mjs', 'utf8');
+  assert.match(geometry, /feSharpEdges/, 'E claims sharp edges reach a modifier - show where');
+  const kernel = readFileSync('cpp/src/fe_modifiers.cpp', 'utf8');
+  assert.match(kernel, /fe_mod_set_sharp_edges/, 'E claims the kernel reads them - show where');
+});

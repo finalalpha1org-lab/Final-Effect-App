@@ -23,14 +23,30 @@ Legend:
 
 The data-model blockers, once, so the tables can just say which one applies:
 
-- **V** — vertex groups. There is no named-weight layer, no object-level group
-  list, and no UI to paint or inspect weights.
-- **M** — per-face material index / material slots.
-- **E** — per-edge flags (seam, sharp, crease, bevel weight) and per-corner
-  (loop) UVs; this pipeline has one UV and no edge attributes.
+These were written once and then went stale, which is worse than useless: an
+out-of-date blocker reads as "this is impossible" when the work is a port. Each
+one below now says what the code actually has, and the date it was last checked.
+
+- **V** — vertex groups. **No longer a blocker (checked 2026-10-23).** The
+  object carries `userData.vertexGroups`, a named map from group name to one
+  float per base vertex, with a UI that assigns and paints them
+  (`index.html`, "Vertex groups"). `carryVertexWeights()` moves the weights
+  across a modifier that rebuilds topology. Any remaining `(V)` mark is a
+  missing port, not a missing data model — read it as ❌.
+- **M** — per-face material index / material slots. Still absent: there is no
+  material list on the object and no per-face index on the geometry.
+- **E** — per-edge flags and per-corner (loop) UVs. **Partly gone (checked
+  2026-10-23).** Sharp and seam edges exist and survive the edit session into a
+  modifier (`userData.feSharpEdges` / `feSeamEdges`, `fe_mod_set_sharp_edges`).
+  Still absent: crease, bevel weight, and per-corner UVs — this pipeline keeps
+  one UV per vertex, so a UV seam is a real limitation.
 - **O** — object / collection / curve slots beyond the single operand object
   that Boolean, Lattice, Shrinkwrap, Surface Deform and Armature already use.
 - **A** — custom normals (harden normals, weighted normal modes, normal edit).
+- **T** — image textures. No image decode and no texture datablock; Displace
+  substitutes a procedural value-noise field. The browser can decode PNG/JPEG
+  natively (`createImageBitmap`), so this is a pipeline that is missing, not a
+  capability.
 
 ## Generate
 
@@ -55,8 +71,11 @@ group - so there is nothing to read a weight for.
 `profile_type` (Superellipse needs Blender's superellipse parameterisation),
 `loop_slide`, `width_pct`, `use_quality_normals`.
 
-⛔ `edge_weight`, `vertex_weight` (E), `vertex_group` (V), `material` (M),
-`mark_seam`, `mark_sharp`, `face_strength_mode` (E), `harden_normals` (A),
+⛔ `edge_weight`, `vertex_weight` (❌ — the bevel-weight edge layer does not
+exist; sharp and seam do, and they are a different attribute), `vertex_group`
+(❌ — the group map exists since V was closed; this is a port), `material` (M),
+`mark_seam`, `mark_sharp` (❌ — both flags are readable as of 2026-10-23, so this
+is a port too), `face_strength_mode` (E), `harden_normals` (A),
 `custom_profile` (a curve widget with no equivalent), `vmesh_method` (needs
 vertex bevel first).
 
@@ -236,7 +255,9 @@ datablock.
 ✅ `vertex_group` + `invert_vertex_group` (weight zero skips the vertex
 entirely, as `MOD_displace.cc` does).
 
-⛔ `texture_coords` / `uv_layer` (E), `space` (needs an object or bone frame, O).
+⛔ `texture_coords` / `uv_layer` (T — no image texture to sample; one UV per
+vertex, so a UV-mapped texture has nowhere to land either), `space` (needs an
+object or bone frame, O).
 
 ### Lattice — `MOD_lattice.cc`
 ✅ `object`, `strength`, and the U/V/W cage resolution.
