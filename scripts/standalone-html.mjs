@@ -6,6 +6,10 @@ export function createStandaloneAppHtml(html, {
   renderExport = '',
   workspaceExport = '',
   workspaceImport = '',
+  workspaceGltfResolve = '',
+  workspaceAssimp = '',
+  renderFilament = '',
+  assimpWasmBase64 = '',
   editMode = '',
   feTaa,
   volumeLibrary,
@@ -43,6 +47,9 @@ export function createStandaloneAppHtml(html, {
   window.__FE_CPP_WASM_BASE64__ = ${safeJson(cppWasmBase64 || '')};
   window.__FE_SIM_WASM_BASE64__ = ${safeJson(simWasmBase64 || '')};
   window.__FE_VOLUME_LIBRARY_B64__ = ${safeJson(volumeLibraryBase64 || '')};
+  /* assimp's 4 MB runtime, base64. Only present in builds that ask for it;
+     an empty string means "download it when a file needs it". */
+  window.__FE_ASSIMP_WASM_BASE64__ = ${safeJson(assimpWasmBase64 || '')};
 
   function b64ToBytes(b64) {
     var bin = atob(b64);
@@ -78,6 +85,8 @@ export function createStandaloneAppHtml(html, {
     ['render-preview.js', renderPreview],
     ['render-export.js', renderExport],
     ['workspace-export.js', workspaceExport],
+    ['workspace-gltf-resolve.js', workspaceGltfResolve],
+    ['workspace-assimp.js', workspaceAssimp],
     ['workspace-import.js', workspaceImport],
     ['edit-mode.js', editMode],
     ['fe-taa.js', feTaa],
@@ -88,7 +97,8 @@ export function createStandaloneAppHtml(html, {
     ['fe-poly.js', fePoly],
     ['fe-project.js', feProject],
     ['fe-hot-reload.js', feHotReload],
-    ['fe-cpp-engine.js', feCppEngine]
+    ['fe-cpp-engine.js', feCppEngine],
+    ['render-filament.js', renderFilament]
   ];
   let injectedBootstrap = false;
   for (const [name, source] of helpers) {

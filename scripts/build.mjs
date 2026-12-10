@@ -32,8 +32,16 @@ if (hasPublicDir) {
     "render-capture.js",
     "render-preview.js",
     "render-export.js",
-    "workspace-export.js",
-  "workspace-import.js",
+      "workspace-export.js",
+    "workspace-import.js",
+    "workspace-gltf-resolve.js",
+    "workspace-assimp.js",
+    /* A second engine's mount code is a static file like any other, but it is
+       deliberately NOT in WORKSPACE_SCRIPTS: keeping it out of the bundle is
+       what keeps it off the critical path of our own engine. The preview
+       server serves source files directly, so a missing entry here only shows
+       up in a real deploy - which is how this was found. */
+    "render-filament.js",
     "edit-mode.js",
     "modifier-engine.js",
     "volume-atlas.js",
@@ -106,6 +114,22 @@ for (const [name, from] of THREE_VENDOR) {
 /* The meshopt decoder is a single self-contained script; it is copied next to
    three so the page can load it with one tag, and inlined into the portable
    build the same way the three loaders are. */
+/* assimpjs is the second import path. Its glue script is a normal <script>
+   tag; the 4 MB wasm is requested only when a file actually needs assimp, so
+   it is copied as a file and NOT precached - the cost is paid on first use. */
+mkdirSync("build/client/vendor/assimpjs", { recursive: true });
+for (const name of ["assimpjs.js", "assimpjs.wasm", "license.assimp.txt", "license.assimpjs.txt", "LICENSE.md"]) {
+  copyFileSync(`vendor/assimpjs/${name}`, `build/client/vendor/assimpjs/${name}`);
+}
+
+/* Filament is a render engine, not an import helper: the app's own engine
+   never loads it. The files are copied so a user who picks "Filament" in the
+   UI can fetch them; nothing else in the build refers to them. */
+mkdirSync("build/client/vendor/filament", { recursive: true });
+for (const name of ["filament.js", "filament.wasm", "LICENSE"]) {
+  copyFileSync(`vendor/filament/${name}`, `build/client/vendor/filament/${name}`);
+}
+
 mkdirSync("build/client/vendor/meshoptimizer", { recursive: true });
 copyFileSync("vendor/meshoptimizer/meshopt_decoder.js", "build/client/vendor/meshoptimizer/meshopt_decoder.js");
 copyFileSync("vendor/meshoptimizer/LICENSE.md", "build/client/vendor/meshoptimizer/LICENSE.md");
@@ -122,6 +146,8 @@ const minifiableJs = [
   "render-export.js",
   "workspace-export.js",
   "workspace-import.js",
+  "workspace-gltf-resolve.js",
+  "workspace-assimp.js",
   "edit-mode.js",
   "modifier-engine.js",
   "volume-atlas.js",
@@ -182,6 +208,8 @@ const WORKSPACE_SCRIPTS = [
   "render-export.js",
   "workspace-export.js",
   "workspace-import.js",
+  "workspace-gltf-resolve.js",
+  "workspace-assimp.js",
   "fe-taa.js",
   "volume-atlas.js",
   "volume-library.js",
@@ -288,10 +316,19 @@ const standaloneAppHtml = createStandaloneAppHtml(
     renderExport: readFileSync(srcPath("render-export.js"), "utf8"),
     workspaceExport: readFileSync(srcPath("workspace-export.js"), "utf8"),
     workspaceImport: readFileSync(srcPath("workspace-import.js"), "utf8"),
+    workspaceGltfResolve: readFileSync(srcPath("workspace-gltf-resolve.js"), "utf8"),
+    workspaceAssimp: readFileSync(srcPath("workspace-assimp.js"), "utf8"),
+    assimpjs: readFileSync(srcPath("vendor/assimpjs/assimpjs.js"), "utf8"),
+    renderFilament: readFileSync(srcPath("render-filament.js"), "utf8"),
     editMode: readFileSync(srcPath("edit-mode.js"), "utf8"),
     cppWasmBase64,
     simWasmBase64,
     volumeLibraryBase64: readFileSync(srcPath("volume-library.bin")).toString("base64"),
+    /* assimp's runtime is embedded so an installed, offline copy can still open
+       the 40+ assimp formats - the tradeoff chosen for it deliberately. Filament
+       is NOT embedded: it is a render engine behind a UI switch, and 3.5 MB in
+       every download for a mode most people never pick is not a good trade. */
+    assimpWasmBase64: readFileSync(srcPath("vendor/assimpjs/assimpjs.wasm")).toString("base64"),
   }
 );
 /* A single-file download has no sibling files, so the vendored three.js is
@@ -303,6 +340,16 @@ function inlineVendoredThree(html) {
   if (meshoptTag.test(out)) {
     const source = readFileSync("vendor/meshoptimizer/meshopt_decoder.js", "utf8");
     out = out.replace(meshoptTag, () => `<script>\n${source}\n</script>`);
+  }
+  /* Files outside vendor/three need their own rules. render-filament.js is a
+     second engine's mount code (its .wasm stays external by design); the
+     assimp glue is 130 KB of emscripten that the single-file build cannot
+     fetch. */
+  for (const [pattern, source] of [
+    [/<script[^>]*src=["']\.?\/?render-filament\.js["'][^>]*>\s*<\/script>/, readFileSync(srcPath("render-filament.js"), "utf8")],
+    [/<script[^>]*src=["']\.?\/?vendor\/assimpjs\/assimpjs\.js["'][^>]*>\s*<\/script>/, readFileSync(srcPath("vendor/assimpjs/assimpjs.js"), "utf8")],
+  ]) {
+    if (pattern.test(out)) out = out.replace(pattern, () => `<script>\n${source}\n</script>`);
   }
   for (const [name, source] of threeVendorSources) {
     const escaped = name.replace(".", "\\.");

@@ -196,6 +196,12 @@ test('standalone 1-file portable build embeds C++20 WASM and passes the live sel
     renderExport: readFileSync(appPath('render-export.js'), 'utf8'),
     workspaceExport: readFileSync(appPath('workspace-export.js'), 'utf8'),
     workspaceImport: readFileSync(appPath('workspace-import.js'), 'utf8'),
+    workspaceGltfResolve: readFileSync(appPath('workspace-gltf-resolve.js'), 'utf8'),
+    workspaceAssimp: readFileSync(appPath('workspace-assimp.js'), 'utf8'),
+    /* assimp is inlined by the real build; for this test a 4 MB base64 string
+       would only slow it down and is not what is being asserted here. */
+    assimpWasmBase64: '',
+    renderFilament: readFileSync(appPath('render-filament.js'), 'utf8'),
     editMode: readFileSync(appPath('edit-mode.js'), 'utf8'),
     volumeLibrary: readFileSync(appPath('volume-library.js'), 'utf8'),
     fePoly: readFileSync(appPath('fe-poly.js'), 'utf8'),

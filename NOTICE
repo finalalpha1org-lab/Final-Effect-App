@@ -31,6 +31,25 @@ Three.js is loaded by index.html from jsDelivr and is also bundled (via an
 alias shim) into the CSG modifier build. The MIT licence requires this notice to
 travel with the code; it does.
 
+assimpjs (0.0.10)               MIT License      Copyright (c) 2021 Viktor Kovacs
+assimp (5.4.x via assimpjs)     BSD-3-Clause     Copyright (c) 2006-2021, assimp team
+  vendor/assimpjs/ - the emscripten build of assimp, which is what reads the
+  40+ formats three cannot (STL, PLY, DAE, 3DS, ...). assimpjs is a thin MIT
+  interface; the importer underneath is BSD-3-Clause, whose conditions are
+  met by shipping both licence files next to the code. It is used as an
+  import path only: it converts a file to glTF and hands the bytes to the
+  existing loader. It is not a renderer and does not touch our render engine.
+  Upstream https://github.com/kovacsv/assimpjs and https://github.com/assimp/assimp
+
+Filament for Web (1.53.4)       Apache-2.0       Copyright (C) 2018 The Android Open Source Project
+  vendor/filament/ - Google's physically based render engine, built to wasm.
+  This is a SECOND render engine, selectable from the workspace list, in the
+  way Blender offers Cycles and EEVEE side by side. It runs on its own canvas
+  behind render-filament.js and is never loaded unless someone opens that
+  studio: 3.5 MB is not downloaded for the people who do not use it. Our own
+  three.js engine is unchanged by it and keeps drawing the workspace.
+  Upstream https://github.com/google/filament
+
 Build-time only (not distributed)
 ---------------------------------
 esbuild                         MIT License

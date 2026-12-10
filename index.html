@@ -3515,8 +3515,8 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
 
       <button class="btn btn-export" type="button" onclick="openRenderEngineModal()" style="background:linear-gradient(135deg,#4f46e5,#7c3aed);border-color:#818cf8;" title="Open the render engine &amp; video exporter">Render ⚡</button>
       <button class="btn btn-export" data-act="export" onclick="openExportModal()" title="Export 3D Project & Assets">Export 📤</button>
-      <button class="btn btn-export" data-act="import" onclick="openImportDialog()" style="background:linear-gradient(135deg,#0f766e,#0d9488);border-color:#2dd4bf;" title="Import a model (.glb, .gltf, .obj, .fbx) into the workspace">Import 📥</button>
-      <input type="file" id="fe-model-file" accept=".glb,.gltf,.obj,.fbx" style="display:none" onchange="handleModelFileInput(this)">
+      <button class="btn btn-export" data-act="import" onclick="openImportDialog()" style="background:linear-gradient(135deg,#0f766e,#0d9488);border-color:#2dd4bf;" title="Import a model into the workspace - glTF/GLB/OBJ/FBX plus 40+ formats through assimp">Import 📥</button>
+      <input type="file" id="fe-model-file" multiple style="display:none" onchange="handleModelFileInput(this)">
 
     </header>
 
@@ -3931,7 +3931,11 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
 <script src="render-preview.js"></script>
 <script src="render-export.js"></script>
 <script src="workspace-export.js"></script>
+<script src="vendor/assimpjs/assimpjs.js"></script>
+<script src="workspace-gltf-resolve.js"></script>
+<script src="workspace-assimp.js"></script>
 <script src="workspace-import.js"></script>
+<script src="render-filament.js"></script>
 <script src="fe-taa.js"></script>
 <script src="volume-atlas.js"></script>
 <script src="volume-library.js"></script>
@@ -3966,8 +3970,23 @@ const STUDIOS={
     ]}
 };
 
+/* Filament is registered as its own studio, not as an option inside core.
+   The user's model was Blender: Cycles, EEVEE and Hydra are separate engines
+   you pick between, not one engine with a switch buried in it. This is the
+   same arrangement - a second screen with a second canvas - so the workspace
+   engine keeps every path it had, and Filament cannot break it. */
+STUDIOS.filament = {
+  title: 'Filament Studio',
+  icon: '🔆',
+  accent: '#f59e0b',
+  desc: 'PBR render engine (Google Filament) - separate from our own',
+  modes: [['view', 'View']],
+  tools: [['load', '📂', 'Load model']],
+};
+
 const HOME_WORKSPACES = [
   { id: 'core', title: '3D Workspace', icon: '🧊', accent: '#6366f1', desc: 'Objects, scene and animation', locked: false },
+  { id: 'filament', title: 'Filament Studio', icon: '🔆', accent: '#f59e0b', desc: 'Optional PBR engine, separate from ours', locked: false },
   { id: 'landscape', title: 'Landscaping Studio', icon: '🏞️', accent: '#34d399', desc: 'Being rebuilt from scratch', locked: true },
   { id: 'video', title: 'Video Editor', icon: '🎬', accent: '#475569', desc: 'Video editing and timeline tools', locked: true },
   { id: 'vfx', title: 'VFX Studio', icon: '💥', accent: '#fb923c', desc: 'Particles, fire and smoke', locked: true },
@@ -4048,6 +4067,16 @@ HOME_WORKSPACES.forEach((item)=>{
 
   $('.empty',vp).innerHTML=`<b>${s.title} engine not connected</b>Mount point: #canvas-${id}`;
   $('.toolbar',el).innerHTML=s.tools.map(([k,i,l])=>`<button class="tool" id="tool-${id}-${k.replace('@','go-')}" data-tool="${k}">${i} ${l}</button>`).join('');
+
+  /* A second engine is not a second copy of our editor. Undo, export, import
+     and the shading menu all write to the workspace scene through code paths
+     owned by our engine, and Filament has no scene to write them to - so on
+     this screen they are removed rather than left as buttons that quietly do
+     something to a different engine. */
+  if (id === 'filament') {
+    $$('[data-act="undo"],[data-act="redo"],[data-act="export"],[data-act="import"],.shading-select,.hdri-toggle-btn,.mode', el)
+      .forEach(node => node.remove());
+  }
   
   // Wire Viewport Shading Dropdown
   const shadingSel = $('.shading-select', el);
@@ -6175,9 +6204,18 @@ async function handleModelFileInput(inputEl) {
   if (!eng || !eng.sc) { FE.toast('The 3D Workspace scene is not ready yet.'); return; }
 
   const label = file.name || 'model';
-  FE.toast(`Importing ${label}…`);
+  /* The rest of the selection travels with the main file: an .obj needs its
+     .mtl, a .gltf may need a .bin and textures. The first file is what gets
+     parsed; the others are only used if something has to resolve them. */
+  const siblings = Array.from(inputEl.files || []).slice(1);
+  const needsAssimp = imp.needsAssimp?.(label) ?? false;
+  FE.toast(needsAssimp ? `Importing ${label} via assimp…` : `Importing ${label}…`);
   try {
-    const { root, stats } = await imp.parseModel(await file.arrayBuffer(), label);
+    const { root, stats } = await imp.parseModel(await file.arrayBuffer(), label, {
+      allowAssimp: needsAssimp,
+      siblings,
+      onProgress: () => FE.toast('assimp runtime ready'),
+    });
     if (!eng.customObjects) eng.customObjects = {};
 
     /* One workspace object per mesh, not one per file: a modifier stack, a
@@ -6221,7 +6259,8 @@ async function handleModelFileInput(inputEl) {
     if (imported.length) selectObject(imported[0].id);
 
     const tris = stats.triangles.toLocaleString();
-    FE.toast(`Imported ${label} — ${imported.length} mesh${imported.length === 1 ? '' : 'es'}, ${tris} triangles`);
+    const via = stats.via === 'assimp' ? ' via assimp' : '';
+    FE.toast(`Imported ${label}${via} — ${imported.length} mesh${imported.length === 1 ? '' : 'es'}, ${tris} triangles`);
     if (typeof saveCurrentProjectAsRecent === 'function') saveCurrentProjectAsRecent();
   } catch (err) {
     console.error('Model import failed:', err);
@@ -13485,5 +13524,57 @@ emit('ready',{studios:Object.keys(STUDIOS)});
 #fe-render-viewer.mini .frv-head{border-bottom:0}
 @media (max-width:520px){.frv-title{font-size:12px}.frv-btn{width:32px;height:32px}}
 </style>
+<script>
+/* The Filament studio's engine object. It owns a canvas of its own and never
+   touches FE.engines.core, which is the entire point: if Filament is slow,
+   fails to download, or throws inside its render loop, the workspace keeps
+   drawing and no state anywhere else changes.
+
+   Registered at the end of the document because it is not part of the
+   workspace bundle - it is a second engine, loaded like one. */
+(function () {
+  if (!window.FEFilamentEngine) return;
+
+  FE.register('filament', {
+    mount({ canvas, viewport }) {
+      this._mount = window.FEFilamentEngine.mount({ canvas, viewport });
+      const readFile = (file) => file.arrayBuffer().then((b) => ({ bytes: b, name: file.name }));
+
+      /* The Load model tool in this studio's toolbar. It is deliberately the
+         only way geometry gets in here: the workspace importer fills the
+         workspace scene, and this studio does not have one. */
+      const button = document.getElementById('tool-filament-load');
+      if (button) {
+        button.onclick = () => {
+          const input = document.createElement('input');
+          input.type = 'file';
+          input.accept = '.glb,.gltf';
+          input.onchange = async () => {
+            const file = input.files && input.files[0];
+            if (!file) return;
+            FE.toast(`Loading ${file.name} in Filament…`);
+            try {
+              const { bytes, name } = await readFile(file);
+              const result = await this._mount.loadGltf(bytes, name);
+              FE.toast(`Filament: ${result.entities} drawable${result.entities === 1 ? '' : 's'} from ${name}`);
+              if (result.missing.length) {
+                FE.toast(`${result.missing.length} external file(s) not available to Filament`);
+              }
+            } catch (error) {
+              console.error('[Filament]', error);
+              FE.toast('Filament could not load that file: ' + (error.message || error));
+            }
+          };
+          input.click();
+        };
+      }
+    },
+    pause() { this._mount?.pause(); },
+    resume() { this._mount?.resume(); },
+    resize(w, h) { this._mount?.resize(w, h); },
+    unmount() { this._mount?.unmount(); this._mount = null; },
+  });
+})();
+</script>
 </body>
 </html>

@@ -166,9 +166,33 @@
     return decoder;
   }
 
-  async function parseGLTF(bytes, name) {
+  /* A .gltf may be one file or several: the JSON plus a .bin plus textures,
+     which is what assimp writes and what most exporters produce when told not
+     to embed. With `siblings` supplied, the references are folded into the
+     document first, so the loader below always sees a self-contained file. */
+  async function parseGLTF(bytes, name, siblings) {
     const three = THREE();
     const Loader = requireLoader('GLTFLoader');
+    if (siblings && siblings.length) {
+      const resolver = global.FEGltfResolve;
+      if (!resolver) {
+        throw new Error('A multi-file .gltf needs workspace-gltf-resolve.js, which is not loaded.');
+      }
+      /* Two shapes arrive here: File objects from the file picker (with
+         arrayBuffer()) and plain {name, bytes} from the assimp bridge. The
+         resolver wants the second, so the first is converted rather than
+         making the resolver care where its data came from. */
+      const resolvedFiles = [];
+      for (const sibling of siblings) {
+        if (!sibling?.name) continue;
+        const content = sibling.bytes ?? sibling.content ??
+          (typeof sibling.arrayBuffer === 'function' ? await sibling.arrayBuffer() : null);
+        if (content) resolvedFiles.push({ name: sibling.name, bytes: content });
+      }
+      const text = new global.TextDecoder().decode(new Uint8Array(bytes));
+      const { json } = resolver.resolve(text, resolvedFiles);
+      bytes = new global.TextEncoder().encode(JSON.stringify(json));
+    }
     const loader = new Loader();
     loader.setDRACOLoader?.(missingDecoder('Draco'));
     const meshopt = meshoptDecoder();
@@ -209,15 +233,28 @@
   /* Reads a File (or a name/bytes pair) and returns a scene-ready THREE.Group.
    * `stats` describes what came in, so the caller can report it instead of
    * guessing from the scene afterwards. */
-  async function parseModel(bytes, name) {
-    const format = sniff(bytes, name);
+  async function parseModel(bytes, name, options = {}) {
+    let format = sniff(bytes, name);
+    if (!format && options.allowAssimp) {
+      /* allowAssimp says the caller agreed to the cost; it does not say every
+         unknown file deserves a 4 MB runtime. A .txt is not a model, and
+         assimp's reply to one is "import_error", which is a worse message than
+         the fast path already has. Only names assimp claims are tried. */
+      if (needsAssimp(name)) {
+        return parseWithAssimp(bytes, name, options.siblings, options.onProgress);
+      }
+      throw new Error(`"${name || 'The file'}" is not a 3D model format this app can read.`);
+    }
     if (!format) {
+      const extra = needsAssimp(name)
+        ? ' It looks like a format assimp covers - import it and choose "All formats" instead.'
+        : '';
       throw new Error(
-        `Could not read "${name || 'the file'}". Supported: .glb, .gltf, .obj, .fbx.`
+        `Could not read "${name || 'the file'}". Supported: .glb, .gltf, .obj, .fbx.${extra}`
       );
     }
     let root;
-    if (format === 'glb' || format === 'gltf') root = await parseGLTF(bytes, name);
+    if (format === 'glb' || format === 'gltf') root = await parseGLTF(bytes, name, options.siblings);
     else if (format === 'obj') root = await parseOBJ(bytes);
     else if (format === 'fbx') root = await parseFBX(bytes, name);
     else throw new Error(`Unsupported format: ${format}`);
@@ -229,13 +266,69 @@
     return { root: flat, stats };
   }
 
+  /* ---- the second door: assimp ---------------------------------------- *
+   * When the bytes are not a format three can read, assimp gets a chance -
+   * but only when the caller allows it, because loading a 4 MB runtime for a
+   * typo is not a favour. workspace-assimp.js owns every detail of that; this
+   * function only decides whether to ask it and then parses the glTF it
+   * returns through the exact path above, so an assimp import and a native
+   * import produce identical scene objects.
+   *
+   * The renderer is not involved. Nothing below touches materials, lights or
+   * the scene graph beyond the meshes that come back. */
+  async function parseWithAssimp(bytes, name, siblings, onProgress) {
+    const bridge = global.FEAssimp;
+    if (!bridge) {
+      throw new Error(
+        `"${name}" is not a format three can read (.glb, .gltf, .obj, .fbx), and ` +
+        `the assimp bridge (workspace-assimp.js) is not loaded.`
+      );
+    }
+    const files = [{ name, bytes: new Uint8Array(bytes) }];
+    for (const sibling of siblings || []) {
+      if (!sibling?.name) continue;
+      files.push({ name: sibling.name, bytes: new Uint8Array(await sibling.arrayBuffer()) });
+    }
+    const converted = await bridge.convertToGltf(files, onProgress);
+    /* assimp returns a .gltf plus the .bin and textures it needs, so the whole
+       set goes through the resolver rather than only the first file - the
+       first attempt here handed three a .gltf whose buffer pointed at a
+       filename nobody had, and it died in loadBufferView. */
+    const main = converted.files[0];
+    const parsed = await parseModel(main.bytes, main.name, {
+      siblings: converted.files.slice(1),
+    });
+    /* Report the original format, not glTF: "opened your .stl" is the useful
+       sentence, and stats.format is what the toast reads. */
+    parsed.stats.format = formatFromName(name) || parsed.stats.format;
+    parsed.stats.via = 'assimp';
+    return parsed;
+  }
+
+  function formatFromName(name) {
+    const match = /\.([a-z0-9]+)$/i.exec(String(name || ''));
+    return match ? match[1].toLowerCase() : null;
+  }
+
+  /* True when the fast path cannot handle this name, so the UI can decide
+     whether to offer the expensive door before opening it. */
+  function needsAssimp(name) {
+    return sniff(null, name) === null && !!sniffByName(name);
+  }
+
+  function sniffByName(name) {
+    const lower = String(name || '').toLowerCase();
+    const formats = global.FEAssimp?.formats || [];
+    return formats.some((ext) => lower.endsWith(ext));
+  }
+
   async function importFile(file) {
     const bytes = await file.arrayBuffer();
     return parseModel(bytes, file.name);
   }
 
   global.FEWorkspaceImport = {
-    parseModel, importFile, sniff, countMeshes,
+    parseModel, importFile, sniff, countMeshes, needsAssimp, parseWithAssimp,
     /* Exposed so the test can assert the message a compressed file produces
        without shipping a Draco encoder to make one. */
     __stubDecoderForTest: (what) => missingDecoder(what),

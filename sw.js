@@ -1,6 +1,6 @@
 /* Bumped whenever the shipped shell changes so installed clients drop stale
    copies of index.html / the wasm artifact on activate. */
-const CACHE_NAME = 'final-effect-cpp-v85';
+const CACHE_NAME = 'final-effect-cpp-v86';
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -14,6 +14,13 @@ const CORE_ASSETS = [
   './render-export.js',
   './workspace-export.js',
   './workspace-import.js',
+  './workspace-gltf-resolve.js',
+  './workspace-assimp.js',
+  './vendor/assimpjs/assimpjs.js',
+  /* The Filament studio's mount code is tiny and precached so the screen can
+     explain itself offline; the engines' .wasm files are the big parts and
+     stay out of the precache list. */
+  './render-filament.js',
   './edit-mode.js',
   './volume-atlas.js',
   './volume-library.js',
@@ -39,6 +46,11 @@ const CORE_ASSETS = [
      offline install that boots without it can open ordinary glTF but not a
      compressed one, which is the kind that most exporters produce. */
   './vendor/meshoptimizer/meshopt_decoder.js'
+  /* Deliberately NOT here:
+     - vendor/assimpjs/assimpjs.wasm (4 MB): fetched when a file first needs
+       assimp, then cached by the runtime handler below.
+     - vendor/filament/* (3.6 MB): downloaded only if the Filament studio is
+       opened. Precaching either would put the cost on every visitor. */
 ];
 
 self.addEventListener('install', event => {
