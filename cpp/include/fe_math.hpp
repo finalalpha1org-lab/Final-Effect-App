@@ -276,7 +276,10 @@ struct RNG {
     state = oldstate * 6364136223846793005ULL + inc;
     uint32_t xorshifted = static_cast<uint32_t>(((oldstate >> 18u) ^ oldstate) >> 27u);
     uint32_t rot = static_cast<uint32_t>(oldstate >> 59u);
-    return (xorshifted >> rot) | (xorshifted << ((-rot) & 31u));
+    /* `(32u - rot) & 31u`, not `(-rot) & 31u`: the two are the same rotation for
+       every rot in 0..63, but unary minus on an unsigned type is C4146, which
+       /W4 makes an error. Only MSVC says so; the other three accept it. */
+    return (xorshifted >> rot) | (xorshifted << ((32u - rot) & 31u));
   }
 
   float next_f01() {

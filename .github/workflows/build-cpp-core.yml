@@ -52,11 +52,15 @@ jobs:
           if cmake --build build-native --config Release --parallel 4 2>&1 | tee build.log; then
             exit 0
           fi
-          # Annotate the first diagnostics; a hundred of them is a log, not a
-          # summary, and the log is on the run page for the rest.
-          grep -E "error C[0-9]+|error LNK|fatal error" build.log | head -6 | while IFS= read -r line; do
-            echo "::error::$line"
-          done
+          # Annotate the first distinct diagnostics; a hundred of them is a log,
+          # not a summary, and the log is on the run page for the rest. Warnings
+          # are included because /WX turns one into the C2220 that stops the
+          # build, and the C2220 alone names a line without saying why.
+          grep -E "error C[0-9]+|warning C[0-9]+|error LNK|fatal error" build.log \
+            | sed -E 's/ \[[^]]*\.vcxproj\]$//' \
+            | sort -u | head -6 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
           exit 1
 
       - name: Test
