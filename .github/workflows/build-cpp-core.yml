@@ -41,25 +41,23 @@ jobs:
           -DCMAKE_C_COMPILER=${{ matrix.cc }}
           -DFE_WARNINGS_AS_ERRORS=ON
 
-      # The failure has to be readable from the run page, not only from a log
-      # download: actions/jobs/<id>/logs redirects to blob storage that some
-      # clients cannot reach, and "Build failed" with no message is not
-      # diagnosable. On Windows the stderr is mirrored into the job summary.
+      # A failing build has to say why on the run page. `actions/jobs/<id>/logs`
+      # answers with a redirect to blob storage that some clients cannot reach,
+      # and "Build failed" with no message is not diagnosable. Each diagnostic
+      # is re-emitted as a workflow annotation, which the checks API returns.
       - name: Build
         shell: bash
         run: |
           set -o pipefail
-          if ! cmake --build build-native --config Release --parallel 4 2>&1 | tee build.log; then
-            if [ "${{ runner.os }}" = "Windows" ]; then
-              {
-                echo '### MSVC build failed'
-                echo '```'
-                grep -E "error C[0-9]+|error LNK|warning C[0-9]+" build.log | head -40
-                echo '```'
-              } >> "$GITHUB_STEP_SUMMARY"
-            fi
-            exit 1
+          if cmake --build build-native --config Release --parallel 4 2>&1 | tee build.log; then
+            exit 0
           fi
+          # Annotate the first diagnostics; a hundred of them is a log, not a
+          # summary, and the log is on the run page for the rest.
+          grep -E "error C[0-9]+|error LNK|fatal error" build.log | head -6 | while IFS= read -r line; do
+            echo "::error::$line"
+          done
+          exit 1
 
       - name: Test
         run: ctest --test-dir build-native -C Release --output-on-failure
