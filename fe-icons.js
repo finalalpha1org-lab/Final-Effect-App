@@ -328,8 +328,32 @@
     return count;
   }
 
+  /* A <template>'s children are in a detached DocumentFragment, not in the
+     document tree, so a walk of document.body never reaches them - and the
+     studio screen, its toolbar and its panels all live in one. Cloning the
+     template later brings those nodes into the page with whatever they had at
+     parse time, which is why every icon inside a template stayed a glyph.
+     Hydrating the fragments themselves fixes them at the source: a cloned node
+     copies the already-rendered SVG. */
+  function hydrateTemplates() {
+    if (typeof document === 'undefined' || !document.querySelectorAll) return 0;
+    let count = 0;
+    document.querySelectorAll('template').forEach((tpl) => {
+      const frag = tpl.content;
+      if (!frag || !frag.querySelectorAll) return;
+      frag.querySelectorAll('i[data-ico]').forEach((el) => {
+        el.innerHTML = svg(el.getAttribute('data-ico'), { size: Number(el.getAttribute('data-size')) || 18 });
+        el.classList.add('ico-wrap');
+        el.removeAttribute('data-ico');
+        count++;
+      });
+    });
+    return count;
+  }
+
   function start() {
     if (typeof document === 'undefined') return;
+    hydrateTemplates();
     hydrate(document.body);
     document.documentElement.classList.add('fe-icons-ready');
     if (typeof MutationObserver !== 'function') return;
@@ -379,7 +403,7 @@
     if (first && EMOJI[first[0]]) return EMOJI[first[0]];
     return null;
   };
-  const api = { svg, hydrate, start, glyphIcon, emoji: EMOJI, names: Object.keys(PATHS) };
+  const api = { svg, hydrate, hydrateTemplates, start, glyphIcon, emoji: EMOJI, names: Object.keys(PATHS) };
   global.FEIcons = api;
   if (typeof document !== 'undefined') {
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true });

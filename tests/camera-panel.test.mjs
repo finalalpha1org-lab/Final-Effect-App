@@ -271,3 +271,55 @@ test('the camera header cannot push its close button off the screen', () => {
   assert.match(html, /\.camera-sheet-title small \{[^}]*text-overflow:\s*ellipsis/,
     'the camera name truncates instead of pushing');
 });
+
+test('Pan and Tilt cannot bank the camera, and a lock cannot fight them', () => {
+  /* The scene camera defaulted to XYZ Euler order. Pan writes rotation.y and
+     Tilt writes rotation.x, and in XYZ a pitch applied after a yaw banks the
+     horizon - the camera leans towards a corner, which is the "it goes wrong,
+     it leans to one angle" report. YXZ applies the yaw around the world up axis
+     and the pitch inside it, so tilt stays a pitch. */
+  assert.match(html, /sceneCamera\.rotation\.order = 'YXZ'/,
+    'the scene camera has to use the order a camera wants');
+  /* A camera swapped in later (project load) has to keep it. */
+  const replace = html.slice(html.indexOf('const replaceSceneCamera ='), html.indexOf('const replaceViewportCamera ='));
+  assert.match(replace, /nextCamera\.rotation\.order = 'YXZ'/);
+
+  /* And an aim that runs every frame would overwrite a slider on the next tick,
+     so touching Pan/Tilt/Rotation releases it. */
+  assert.match(html, /function releaseAimForManualLook\(\)/);
+  const pan = html.slice(html.indexOf("else if (el.id === 'cam-pan')"), html.indexOf("else if (el.id === 'cam-tilt')"));
+  assert.match(pan, /releaseAimForManualLook\(\);/, 'Pan releases the aim before it writes');
+  const tilt = html.slice(html.indexOf("else if (el.id === 'cam-tilt')"), html.indexOf("// 3. Focus"));
+  assert.match(tilt, /releaseAimForManualLook\(\);/, 'so does Tilt');
+});
+
+test('Autofocus Active Target is a toggle, not a one-way switch', () => {
+  /* It set the checkbox true and called triggerAutofocus(), and that was it:
+     the camera then followed the focus target every frame for the rest of the
+     session. The only way out was a checkbox further up the sheet. */
+  const handler = html.slice(html.indexOf('const btnSnapFocus'), html.indexOf('const btnSnapFocus') + 1400);
+  assert.match(handler, /const turningOn = !\(afCheck && afCheck\.checked\)/,
+    'pressing it again has to turn the aim off');
+  assert.match(handler, /setAutofocusTargetButton\(turningOn\)/);
+  assert.match(html, /function setAutofocusTargetButton\(active\)/);
+  /* The checkbox and the button are the same state. */
+  assert.match(html, /setAutofocusTargetButton\(isChecked\)/,
+    'the sheet checkbox has to keep the button in step');
+  assert.match(html, /id="btn-snap-focus"[^>]*aria-pressed="false"/);
+});
+
+test('depth of field is per pixel, and one switch turns it on', () => {
+  /* It used to push blur(px) into the canvas element's CSS filter, which has no
+     depth information at all: the subject and the background went soft by the
+     same amount, so the control either did nothing or made the viewport mushy. */
+  const dof = html.slice(html.indexOf('function updateDoFFilter'), html.indexOf('function updateDoFFilter') + 2600);
+  assert.doesNotMatch(dof, /filters\.push\(`blur\(/, 'no CSS blur pretending to be depth of field');
+  assert.match(dof, /eng\.taa\.setDof\(/, 'the depth pass is what draws it');
+
+  /* Two switches and two selects all had to agree before anything happened. */
+  assert.match(dof, /const dofEnabled = document\.getElementById\('cam-dof'\)\?\.checked/);
+  assert.ok(!/cam-bokeh-toggle/.test(html), 'the hidden second switch is gone');
+  /* The pass has to run when it is the thing drawing DoF, even if TAA is off. */
+  assert.match(html, /this\.taa\.ok && \(this\.taa\.enabled \|\| this\.taa\.dofEnabled\)\) this\.taa\.render\(/,
+    'the engine picks the pass whenever it draws the depth effect');
+});

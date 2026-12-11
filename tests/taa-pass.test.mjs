@@ -18,13 +18,19 @@ class Mat4 {
   }
 }
 class Vec2{constructor(x=0,y=0){this.x=x;this.y=y;}set(x,y){this.x=x;this.y=y;return this;}}
+/* The colour grade is a 3x3 matrix in the final blit. */
+class Mat3 {
+  constructor(){this.elements=[1,0,0,0,1,0,0,0,1];}
+  identity(){this.elements=[1,0,0,0,1,0,0,0,1];return this;}
+  set(...v){this.elements=v.slice(0,9);return this;}
+}
 class Target{
   constructor(w,h,opts){this.width=w;this.height=h;this.options=opts||{};this.texture={};this.depthTexture=null;this.disposed=false;}
   dispose(){this.disposed=true;}
 }
 class Mat{constructor(o){Object.assign(this,o);}dispose(){}}
 const THREE={
-  Matrix4:Mat4, Vector2:Vec2, WebGLRenderTarget:Target,
+  Matrix4:Mat4, Matrix3:Mat3, Vector2:Vec2, WebGLRenderTarget:Target,
   DepthTexture:class{constructor(w,h){this.width=w;this.height=h;}dispose(){}},
   LinearFilter:1, NearestFilter:2, RGBAFormat:3, UnsignedByteType:4, UnsignedIntType:5, sRGBEncoding:3001,
   ShaderMaterial:Mat,
@@ -165,4 +171,35 @@ test('the workspace wires the pass, exposes both toggles and keeps a fallback',(
   const core=readFileSync('simulationCore.js','utf8');
   assert.ok(core.includes('uFrame'),'the volume raymarch is frame-indexed for the history');
   assert.ok(core.includes('v.frame = (v.frame | 0) + 1;'),'the frame counter advances with the volume clock');
+});
+
+test('depth of field blurs by depth, and only where the effect is on', () => {
+  const taa = FE_TAA.create(fakeRenderer(), { blend: 0.12 });
+  assert.equal(taa.dofEnabled, false, 'a fresh pass has the effect off');
+
+  /* The shader has to read the depth texture and compare a view-space distance
+     against the focal distance. A CSS filter could do neither, which is why the
+     old control softened the subject and the background by the same amount. */
+  assert.match(FE_TAA.shader, /uDofFocus/);
+  assert.match(FE_TAA.shader, /uDofRange/);
+  assert.match(FE_TAA.shader, /uDofStrength/);
+  assert.match(FE_TAA.shader, /texture2D\(tDepth/, 'the circle of confusion comes from the depth buffer');
+
+  taa.setDof(6, 1, 0.5);
+  assert.equal(taa.dofEnabled, true, 'setting it turns it on');
+  taa.setDof(6, 1, 0);
+  assert.equal(taa.dofEnabled, false, 'and strength zero turns it off again');
+});
+
+test('a disabled temporal blend does not take depth of field with it', () => {
+  const renderer = fakeRenderer();
+  const taa = FE_TAA.create(renderer, { blend: 0.12 });
+  taa.setEnabled(false);
+  taa.setDof(6, 1, 0.6);
+  /* The pass is the only thing that has the depth buffer, so it has to run even
+     with the temporal blend switched off - otherwise DoF silently disappears on
+     a high-refresh display, which turns TAA off by default. */
+  const before = renderer.calls.length;
+  taa.render({}, camera());
+  assert.ok(renderer.calls.length > before, 'the pass still draws for depth of field');
 });
