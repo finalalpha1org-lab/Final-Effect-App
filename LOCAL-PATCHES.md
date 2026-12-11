@@ -1633,3 +1633,23 @@ kernel and names the tool in the toast.
 renderer as `r`. The lookup returned `undefined` on the function's second line,
 so every stroke was discarded silently. The rest of the pipeline - the pointer
 capture, the `CatmullRomCurve3`, the `TubeGeometry` mesh - was intact.
+
+## The camera header pushed its own close button off the screen
+
+A flex row with `justify-content: space-between`, and every child claiming its
+full text width: "Camera Settings", the pill reading "Camera 1 (Main) ·
+Perspective", and a "🎥 View as Camera" button. The close button was the last
+item with `margin-left: auto`, so it was the one that left the row - on a 360 px
+phone it sat past the right edge entirely.
+
+Two columns now: `minmax(0, 1fr) auto`. The title column truncates, the actions
+column never shrinks, and the close button has a fixed 30x30 target. The text is
+shorter as well as smaller - the heading is "Camera" with the name as a sub-line,
+the lens reads "Persp." with the full word in `title`, and under 430 px the
+toggle drops its label and keeps the icon, which is what returns the close
+button's width.
+
+The toggle used to write `textContent` in both branches, which would have
+flattened the icon and label spans into one string the first time it was
+pressed; both branches go through `setCameraViewButton()` now, which touches the
+label and keeps `aria-pressed` in step.
