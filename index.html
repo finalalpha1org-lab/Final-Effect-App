@@ -258,46 +258,83 @@ button,select,input{font:inherit;color:inherit}button,select{cursor:pointer}
   border-top: 1px solid #34394d;
   box-shadow: 0 -10px 30px rgba(0, 0, 0, 0.7);
 }
+/* The header is a two-column grid, not a flex row. As a flex row the title,
+   the camera label and the toggle button all claimed their full text width,
+   and the close button - the last item, with margin-left:auto - was the one
+   pushed past the right edge and made unreachable on a phone. The second
+   column is `auto` and its children never shrink, so the close button keeps
+   its place; the first column is minmax(0,1fr) and truncates instead. */
 .camera-sheet-head {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  min-height: 48px;
-  padding: 8px 14px;
+  gap: 8px;
+  min-height: 44px;
+  padding: 6px 12px;
   background: #171a23;
   border-bottom: 1px solid #282c3c;
   flex: none;
 }
 .camera-sheet-title {
   display: flex;
-  align-items: center;
-  gap: 8px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
   min-width: 0;
 }
 .camera-sheet-title strong {
   font-size: 13px;
   font-weight: 700;
   color: #eef2ff;
+  line-height: 1.2;
 }
 .camera-sheet-title small {
-  color: #818cf8;
+  color: #8b93a7;
   font-size: 10px;
-  border: 1px solid #343a65;
-  border-radius: 999px;
-  padding: 2px 7px;
+  line-height: 1.2;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 .camera-header-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin-left: auto;
+  gap: 6px;
+  flex: none;
 }
 .camera-header-actions .btn {
-  padding: 6px 10px;
+  padding: 6px 9px;
   font-size: 11px;
   border-radius: 6px;
+  flex: none;
+}
+.camera-close {
+  width: 30px;
+  height: 30px;
+  min-width: 30px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  font-size: 14px;
+  line-height: 1;
+  color: #c7cddd;
+  background: #1e2230;
+  border: 1px solid #353b52;
+}
+.camera-close:active { background: #2a2f44; }
+/* On a narrow phone the toggle drops its word and keeps the icon, which is
+   what buys the close button its 30px back. The aria-label still names it. */
+@media (max-width: 430px) {
+  .camera-header-actions .cam-view-label { display: none; }
+  #btn-toggle-camera-view {
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    display: grid;
+    place-items: center;
+    font-size: 13px;
+  }
 }
 #btn-toggle-camera-view {
   color: #818cf8;
@@ -2793,10 +2830,12 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
 ========================================================= -->
 <aside id="camera-sheet" aria-label="Camera Settings">
     <header class="camera-sheet-head">
-      <div class="camera-sheet-title"><span>📷</span><strong>Camera Settings</strong><small id="camera-selected-label">Camera 1</small></div>
+      <div class="camera-sheet-title">
+        <strong>Camera</strong>
+        <small id="camera-selected-label">Camera 1</small>
+      </div>
       <div class="camera-header-actions">
-
-        <button class="btn" id="btn-toggle-camera-view" type="button">🎥 View as Camera</button>
+        <button class="btn" id="btn-toggle-camera-view" type="button" aria-pressed="false"><span aria-hidden="true">🎥</span><span class="cam-view-label">Camera view</span></button>
         <button class="btn camera-close" id="camera-sheet-close" type="button" aria-label="Close Camera Settings" onclick="closeCameraSettings(event)">✕</button>
       </div>
     </header>
@@ -2807,7 +2846,7 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
       </div>
 
       <!-- 1. Lens (All open by default) -->
-      <details class="cam-section" open><summary>1. Lens</summary><div class="cam-section-content">
+      <details class="cam-section" open><summary>Lens</summary><div class="cam-section-content">
         <div class="cam-control wide"><span>Focal Length</span><input id="cam-focal" type="range" min="14" max="200" step=".1" value="50"><output id="out-focal">50 mm</output></div>
         <div class="cam-control"><span>Lens Type</span><select id="cam-lens-type"><option value="perspective">Perspective</option><option value="orthographic">Orthographic</option></select><output></output></div>
         <div class="cam-control wide"><span>Field of View</span><input id="cam-fov" type="range" min="10" max="120" step=".1" value="39.6"><output id="out-fov">39.6°</output></div>
@@ -2817,7 +2856,7 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
       </div></details>
 
       <!-- 2. Camera Transform -->
-      <details class="cam-section" open><summary>2. Camera Transform</summary><div class="cam-section-content">
+      <details class="cam-section" open><summary>Camera Transform</summary><div class="cam-section-content">
         <div class="cam-control"><span>Position X</span><input id="cam-pos-x" type="range" min="-20" max="20" step=".01" value="-4.5"><output id="out-pos-x">-4.50</output></div>
         <div class="cam-control"><span>Position Y</span><input id="cam-pos-y" type="range" min="-10" max="20" step=".01" value="3.5"><output id="out-pos-y">3.50</output></div>
         <div class="cam-control"><span>Position Z</span><input id="cam-pos-z" type="range" min="-20" max="20" step=".01" value="4.5"><output id="out-pos-z">4.50</output></div>
@@ -2830,7 +2869,7 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
       </div></details>
 
       <!-- 3. Focus -->
-      <details class="cam-section" open><summary>3. Focus</summary><div class="cam-section-content">
+      <details class="cam-section" open><summary>Focus</summary><div class="cam-section-content">
         <div class="cam-control"><span>Focus Distance</span><input id="cam-focus-distance" type="range" min=".1" max="50" step=".01" value="6"><output id="out-focus-distance">6.00 m</output></div>
         <div class="cam-toggle"><span>Autofocus</span><input id="cam-autofocus" type="checkbox"></div>
         <div class="cam-control"><span>Focus Point</span><select id="cam-focus-point"><option value="active">Active Mesh</option><option value="cube">Cube</option><option value="center" selected>Scene Center [0, 0, 0]</option><option value="camera">Camera Forward</option></select></div>
@@ -2842,7 +2881,7 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
       </div></details>
 
       <!-- 4. Depth of Field -->
-      <details class="cam-section" open><summary>4. Depth of Field</summary><div class="cam-section-content">
+      <details class="cam-section" open><summary>Depth of Field</summary><div class="cam-section-content">
         <div class="cam-toggle"><span>Enable Depth of Field</span><input id="cam-dof" type="checkbox"></div>
         <div class="cam-toggle"><span>Bokeh Effect</span><input id="cam-bokeh-toggle" type="checkbox" checked></div>
         <div style="display:flex; gap:8px; margin:2px 0;">
@@ -2866,7 +2905,7 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
       </div></details>
 
       <!-- 5. Exposure -->
-      <details class="cam-section" open><summary>5. Exposure</summary><div class="cam-section-content">
+      <details class="cam-section" open><summary>Exposure</summary><div class="cam-section-content">
         <div class="cam-control"><span>Exposure</span><input id="cam-exposure" type="range" min="-5" max="5" step=".01" value="0"><output id="out-exposure">0.00</output></div>
         <div class="cam-control"><span>ISO</span><input id="cam-iso" type="range" min="100" max="6400" step="100" value="400"><output id="out-iso">400</output></div>
         <div class="cam-control"><span>Shutter Speed</span><select id="cam-shutter"><option value="15">1/15</option><option value="30">1/30</option><option value="48">1/48</option><option value="50">1/50</option><option value="60" selected>1/60</option><option value="120">1/120</option><option value="250">1/250</option><option value="500">1/500</option><option value="1000">1/1000</option></select></div>
@@ -2874,14 +2913,14 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
       </div></details>
 
       <!-- 6. White Balance -->
-      <details class="cam-section" open><summary>6. White Balance</summary><div class="cam-section-content">
+      <details class="cam-section" open><summary>White Balance</summary><div class="cam-section-content">
         <div class="cam-toggle"><span>Auto White Balance</span><input id="cam-wb-auto" type="checkbox" checked></div>
         <div class="cam-control"><span>Kelvin</span><input id="cam-kelvin" type="range" min="2000" max="10000" step="100" value="6500"><output id="out-kelvin">6500 K</output></div>
         <div class="cam-control"><span>Tint</span><input id="cam-tint" type="range" min="-100" max="100" step="1" value="0"><output id="out-tint">0</output></div>
       </div></details>
 
       <!-- 7. Image / Sensor -->
-      <details class="cam-section" open><summary>7. Image / Sensor</summary><div class="cam-section-content">
+      <details class="cam-section" open><summary>Image / Sensor</summary><div class="cam-section-content">
         <div class="cam-control"><span>Sensor</span><select id="cam-sensor"><option value="fullframe">Full Frame 35mm</option><option value="apsc">APS-C</option><option value="m43">Micro 4/3</option><option value="red8k">RED 8K</option></select></div>
         <div class="cam-control"><span>Resolution</span><select id="cam-resolution"><option value="1920x1080">1920×1080</option><option value="3840x2160" selected>3840×2160</option><option value="7680x4320">7680×4320</option><option value="1080x1920">1080×1920</option><option value="custom">Custom / Viewport</option></select></div>
         <div class="cam-control"><span>Crop Preset</span><select id="cam-crop"><option value="1">Full Frame 1.0×</option><option value="1.5">APS-C 1.5×</option><option value="2">Micro 4/3 2.0×</option><option value=".88">RED 8K 0.88×</option></select></div>
@@ -2889,14 +2928,14 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
       </div></details>
 
       <!-- 8. Stabilization -->
-      <details class="cam-section" open><summary>8. Stabilization</summary><div class="cam-section-content">
+      <details class="cam-section" open><summary>Stabilization</summary><div class="cam-section-content">
         <div class="cam-control"><span>Mode</span><select id="cam-stab-mode"><option value="off">Off</option><option value="optical">Optical</option><option value="digital">Digital</option></select></div>
         <div class="cam-control"><span>Smoothness</span><input id="cam-stab-smooth" type="range" min="0" max="1" step=".01" value=".5"><output id="out-stab-smooth">50%</output></div>
         <div class="cam-control"><span>Strength</span><input id="cam-stab-strength" type="range" min="0" max="1" step=".01" value=".5"><output id="out-stab-strength">50%</output></div>
       </div></details>
 
       <!-- 9. Composition Overlays -->
-      <details class="cam-section" open><summary>9. Composition Overlays</summary><div class="cam-section-content">
+      <details class="cam-section" open><summary>Composition Overlays</summary><div class="cam-section-content">
         <div class="cam-toggle"><span>Grid</span><input id="ov-grid" type="checkbox"></div>
         <div class="cam-toggle"><span>Rule of Thirds</span><input id="ov-thirds" type="checkbox"></div>
         <div class="cam-toggle"><span>Center Crosshair</span><input id="ov-center" type="checkbox"></div>
@@ -2905,7 +2944,7 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
       </div></details>
 
       <!-- 10. Advanced / Cinematic -->
-      <details class="cam-section" open><summary>10. Advanced / Cinematic</summary><div class="cam-section-content">
+      <details class="cam-section" open><summary>Advanced / Cinematic</summary><div class="cam-section-content">
         <div class="cam-toggle"><span>Motion Blur</span><input id="fx-motion-blur" type="checkbox"></div>
         <div class="cam-control"><span>Shutter Angle</span><input id="fx-shutter-angle" type="range" min="1" max="360" step="1" value="180"><output id="out-shutter-angle">180°</output></div>
         <div class="cam-control"><span>Vignette</span><input id="fx-vignette" type="range" min="0" max="1" step=".01" value="0"><output id="out-vignette">0%</output></div>
@@ -9649,9 +9688,14 @@ function syncCameraPanelLabel() {
   const label = document.getElementById('camera-selected-label');
   if (!label || !eng?.sceneCamera) return;
   const c = eng.sceneCamera;
-  const lens = c.isOrthographicCamera ? 'Orthographic' : 'Perspective';
-  const name = eng.blenderCam?.name && eng.blenderCam.name !== 'Camera' ? eng.blenderCam.name : 'Camera 1 (Main)';
+  /* "Persp." rather than "Perspective": the header is a subtitle under a
+     "Camera" heading now, and on a 390 px phone the full word - together with
+     "Camera 1 (Main)" - is what used to run the row out of width. The title
+     attribute keeps the long form for a desktop hover. */
+  const lens = c.isOrthographicCamera ? 'Orthographic' : 'Persp.';
+  const name = eng.blenderCam?.name && eng.blenderCam.name !== 'Camera' ? eng.blenderCam.name : 'Camera 1';
   label.textContent = name + ' · ' + lens;
+  label.title = name + ' · ' + (c.isOrthographicCamera ? 'Orthographic' : 'Perspective');
 }
 
 function updateCameraFrame() {
@@ -9932,6 +9976,20 @@ if (btnSnapFocus) {
   };
 }
 
+/* One place that knows what the toggle says in each state, so the two branches
+   below cannot drift apart the way they do when the strings are written out
+   twice. The label span is what changes; the icon span stays. */
+function setCameraViewButton(btn, inCameraView) {
+  if (!btn) return;
+  const label = btn.querySelector('.cam-view-label');
+  if (label) label.textContent = inCameraView ? 'Exit camera view' : 'Camera view';
+  else btn.textContent = inCameraView ? 'Exit camera view' : 'Camera view';
+  btn.setAttribute('aria-pressed', inCameraView ? 'true' : 'false');
+  btn.setAttribute('aria-label', inCameraView ? 'Exit camera view' : 'Look through this camera');
+  btn.style.color = inCameraView ? '#34d399' : '#818cf8';
+  btn.style.borderColor = inCameraView ? '#10b981' : '#343a65';
+}
+
 // TOGGLE BUTTON: "View as Camera"
 document.getElementById('btn-toggle-camera-view').onclick = function() {
   const eng = FE.engines.core;
@@ -9941,9 +9999,11 @@ document.getElementById('btn-toggle-camera-view').onclick = function() {
   const container = document.getElementById('camera-view-container');
 
   if (isCameraView) {
-    this.textContent = '🌐 Exit Camera View';
-    this.style.color = '#34d399';
-    this.style.borderColor = '#10b981';
+    /* The button is built from an icon span and a label span so that a narrow
+       phone can drop the word and keep the icon - which is what gives the
+       close button its width back. Writing textContent here would flatten both
+       spans into one string and undo that, so only the label is touched. */
+    setCameraViewButton(this, true);
 
     if (eng.oc?.object === eng.viewportCamera) eng.viewportOrbitTarget = eng.oc.target.clone();
     if (eng.blenderCam) {
@@ -9965,9 +10025,7 @@ document.getElementById('btn-toggle-camera-view').onclick = function() {
     }
     FE.toast('Camera View (Blender Frame Active)');
   } else {
-    this.textContent = '🎥 View as Camera';
-    this.style.color = '#818cf8';
-    this.style.borderColor = '#343a65';
+    setCameraViewButton(this, false);
 
     if (eng.oc?.object === eng.sceneCamera && eng.sceneCameraTarget) eng.sceneCameraTarget.copy(eng.oc.target);
     if (eng.blenderCam) {

@@ -2601,7 +2601,7 @@
          and compare it with the one this page booted with; if they differ,
          reload once. The guard is per-tab, so a worker that is mid-upgrade
          cannot start a reload loop. */
-      const SHIPPED_VERSION = 'final-effect-cpp-v96';
+      const SHIPPED_VERSION = 'final-effect-cpp-v97';
       fetch('./sw.js', { cache: 'no-store' })
         .then((response) => (response.ok ? response.text() : ''))
         .then((text) => {

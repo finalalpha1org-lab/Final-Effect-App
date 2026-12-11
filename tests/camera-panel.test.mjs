@@ -136,7 +136,10 @@ test('the sliders show what the camera holds, not what was last typed', () => {
   ctx.syncCameraSlidersFromScene();
   assert.equal(zoom.value, '1.75', 'the zoom slider shows the user\'s zoom, not the projection product');
   assert.equal(crop.value, '1.5', 'the crop preset follows the sensor');
-  assert.match(label.textContent, /Perspective/, 'and the panel says which lens it is editing');
+  /* The header shows "Persp." on a phone - the full word was part of what ran
+     the row out of width - and keeps "Perspective" in the title attribute. */
+  assert.match(label.textContent, /Persp/, 'and the panel says which lens it is editing');
+  assert.match(label.title, /Perspective/, 'with the full word kept for a hover');
 
   /* While the user is dragging a slider, the sync must not fight them. */
   zoom.value = '0.50';
@@ -241,4 +244,30 @@ test('the panel has no dead controls and no fake effects', () => {
   const sliders = html.slice(html.indexOf("el.id === 'cam-stab-smooth'"), html.indexOf("el.id === 'cam-stab-smooth'") + 400);
   assert.match(sliders, /applyCameraStabilization\(eng\)/);
   assert.ok(!/dampingFactor = 0\.01/.test(sliders), 'no second, ungated copy of the curve');
+});
+
+test('the camera header cannot push its close button off the screen', () => {
+  /* The report: on a phone the title, the camera label and the "View as
+     Camera" button each claimed their full text width in a flex row, so the
+     close button - last item, margin-left:auto - was the one past the right
+     edge. A control that cannot be reached is not a styling nit. */
+  const head = html.slice(html.indexOf('.camera-sheet-head {'), html.indexOf('.camera-sheet-title {'));
+  assert.match(head, /display:\s*grid/, 'the header is a grid, not a flex row holding text that cannot shrink');
+  assert.match(head, /grid-template-columns:\s*minmax\(0,\s*1fr\)\s+auto/,
+    'the actions column is auto and the title column is the one that truncates');
+  assert.doesNotMatch(head, /justify-content:\s*space-between/,
+    'space-between was what let the last item leave the row');
+
+  const actions = html.slice(html.indexOf('.camera-header-actions {'), html.indexOf('#btn-toggle-camera-view {'));
+  assert.match(actions, /flex:\s*none/, 'the action group does not shrink');
+
+  const close = html.slice(html.indexOf('.camera-close {'), html.indexOf('.camera-close:active'));
+  assert.match(close, /width:\s*30px/, 'and the close button has a fixed touch target of its own');
+  assert.match(close, /min-width:\s*30px/);
+
+  /* The label is what used to take the room, so it must be allowed to shrink. */
+  const title = html.slice(html.indexOf('.camera-sheet-title {'), html.indexOf('.camera-header-actions {'));
+  assert.match(title, /min-width:\s*0/);
+  assert.match(html, /\.camera-sheet-title small \{[^}]*text-overflow:\s*ellipsis/,
+    'the camera name truncates instead of pushing');
 });
