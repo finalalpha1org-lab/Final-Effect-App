@@ -1736,3 +1736,33 @@ update, which is also the only place it survives `lookAt`.
 asserts both halves: an orbit survives `update()`, and the old rotation write does
 not. The second test is deliberately failing-by-design evidence — if it ever
 passes, the controls model changed and this code should be revisited.
+
+## The roll was declared where three of its readers could not see it
+
+The Pan/Tilt orbit fix shipped with a crash. `sceneCameraRoll` was declared
+inside `mount()` with `let`, and read from three places outside it: the frame
+loop in `resume()`, `syncCameraSlidersFromScene()`, and the camera-sheet slider
+handler. None of those are nested in `mount()`, so the read threw
+`ReferenceError: Can't find variable: sceneCameraRoll` and the app failed on load.
+
+Every check passed on the way in. Each script parsed, `new Function()` on the
+source succeeded, the string assertions in the camera tests matched, and 725
+tests were green. Parsing answers "is this valid JavaScript"; it does not answer
+"does every name resolve". Those are different questions and only one of them
+was being asked.
+
+The roll now lives on the camera's own `userData`, beside `zoom` and
+`sensorCrop`, which this codebase already treats as per-camera state. Nothing
+outside `mount()` needs a closure variable, so nothing can be out of reach. It is
+also set absolutely (`rotation.z = roll`), never with `rotateZ`, which accumulates
+and would double the angle if it ran twice in one frame.
+
+`tests/plain-script-runtime.test.mjs` is the guard. It runs the real frame loop
+and the real slider handler in a real `vm` with the real three.js, so an
+unresolved name throws there the way it threw in the browser. Run against the
+broken commit, two of its three tests fail; that check is the point of the file.
+
+One subtlety the first attempt missed: assigning to an undeclared name does not
+throw in sloppy mode, it creates a global. Only reading one throws. A test that
+exercises the slider (which writes the roll) can never catch this; it has to run
+the loop that reads it.

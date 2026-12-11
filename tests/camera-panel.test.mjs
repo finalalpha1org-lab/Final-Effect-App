@@ -357,9 +357,14 @@ test('Pan and Tilt orbit the camera, because a written rotation does not survive
 });
 
 test('roll is state, because lookAt zeroes rotation.z every frame', () => {
-  assert.match(html, /let sceneCameraRoll = 0;/);
-  const loop = html.slice(html.indexOf('sceneCameraRoll && this.oc?.object'), html.indexOf('sceneCameraRoll && this.oc?.object') + 260);
-  assert.match(loop, /rotateZ\(sceneCameraRoll\)/, 'the roll is re-applied after the orbit update');
+  /* The roll cannot live in the euler and it cannot live in a mount() local
+     either - the loop that re-applies it is a method on the engine, and the
+     slider that sets it is a module-level handler. It lives on the camera's
+     own userData, next to zoom and sensorCrop, which everything can reach. */
+  assert.match(html, /userData\.roll/, 'the roll lives on the camera');
+  const loop = html.slice(html.indexOf('const roll = Number(this.sceneCamera'), html.indexOf('const roll = Number(this.sceneCamera') + 260);
+  assert.match(loop, /rotation\.z = roll/, 'the roll is re-applied after the orbit update');
+  assert.ok(!/\.rotateZ\(/.test(loop), 'absolute, because rotateZ accumulates');
   const rz = html.slice(html.indexOf("el.id === 'cam-rot-z'"), html.indexOf("el.id === 'cam-zoom'"));
-  assert.match(rz, /sceneCameraRoll = THREE\.MathUtils\.degToRad\(val\)/, 'the slider sets the state');
+  assert.match(rz, /c\.userData\.roll = THREE\.MathUtils\.degToRad\(val\)/, 'the slider sets the state');
 });

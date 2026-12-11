@@ -8713,19 +8713,12 @@ FE.register('core',{
     // b) sceneCamera: The actual 3D Scene Camera affected by panel settings
     let sceneCamera=new THREE.PerspectiveCamera(39.6,w/h,.1,1000);
     let sceneCameraTarget=new THREE.Vector3(0,0,0);
-    /* The camera's roll, in radians, held here rather than read back from the
-       euler. OrbitControls re-aims the camera at its target on every frame with
-       lookAt, and lookAt writes the whole rotation - a roll stored only in
-       rotation.z is wiped by the next tick. */
-    let sceneCameraRoll = 0;
     sceneCamera.position.set(-4.5, 3.5, 4.5);
-    /* YXZ, the order a camera wants. The Pan and Tilt sliders write rotation.y
-       and rotation.x, and at the default XYZ order a tilt applied after a pan
-       banks the horizon - the camera leans towards one corner, which is the
-       "it goes wrong, it leans to one angle" report. In YXZ the yaw is applied
-       around the world's up axis and the pitch inside it, so tilt stays a
-       pitch: the horizon stays level however far the camera is panned. Roll is
-       rotation.z and nothing but the roll slider touches it. */
+    /* YXZ, the order a camera wants: yaw around the world's up axis, then pitch
+       inside it, then roll. Pan and Tilt do not write these angles - they orbit
+       the camera, because OrbitControls re-aims it with lookAt every frame and
+       lookAt rewrites the whole rotation. The order still matters for anyone
+       who does look at the euler, and it keeps roll as a clean rotation.z. */
     sceneCamera.rotation.order = 'YXZ';
 
     const r=new THREE.WebGLRenderer({canvas,antialias:true,powerPreference:'high-performance'});
@@ -9398,11 +9391,12 @@ FE.register('core',{
       }
 
       /* Re-apply the camera's roll after the orbit update, because update()
-         re-aims the camera and lookAt zeroes it. This is also the frame's own
-         correction: the roll is part of the state, not something a slider left
-         behind in the euler. */
-      if (sceneCameraRoll && this.oc?.object === this.sceneCamera) {
-        this.sceneCamera.rotateZ(sceneCameraRoll);
+         re-aims the camera and lookAt zeroes it. The roll lives on the camera's
+         own userData, next to zoom and sensorCrop, so every function that holds
+         a camera can read it without sharing a closure with the mount. */
+      const roll = Number(this.sceneCamera?.userData?.roll) || 0;
+      if (roll) {
+        this.sceneCamera.rotation.z = roll;
         this.sceneCamera.updateMatrixWorld(true);
       }
 
@@ -9615,7 +9609,7 @@ function syncCameraSlidersFromScene() {
      reads 321 instead of -38 and the slider cannot show it. */
   const panDeg = ((180 - THREE.MathUtils.radToDeg(orbit.yaw) + 180) % 360 + 360) % 360 - 180;
   const degY = panDeg.toFixed(1);
-  const degZ = THREE.MathUtils.radToDeg(typeof sceneCameraRoll === 'number' ? sceneCameraRoll : c.rotation.z).toFixed(1);
+  const degZ = THREE.MathUtils.radToDeg(Number(c.userData?.roll) || 0).toFixed(1);
   if (rotX && document.activeElement !== rotX) { rotX.value = degX; const o=out('out-rot-x'); if(o) o.textContent=degX+'°'; }
   if (rotY && document.activeElement !== rotY) { rotY.value = degY; const o=out('out-rot-y'); if(o) o.textContent=degY+'°'; }
   if (rotZ && document.activeElement !== rotZ) { rotZ.value = degZ; const o=out('out-rot-z'); if(o) o.textContent=degZ+'°'; }
@@ -10317,8 +10311,11 @@ document.querySelectorAll('#camera-sheet input[type=range]').forEach(el => {
       syncTransformToControls(c); 
     }
     else if (el.id === 'cam-rot-z') { 
-      sceneCameraRoll = THREE.MathUtils.degToRad(val);
-      c.rotateZ(sceneCameraRoll);
+      /* Absolute, not rotateZ: rotateZ accumulates, so moving the slider back
+         to the same value twice would double the roll. */
+      c.userData ||= {};
+      c.userData.roll = THREE.MathUtils.degToRad(val);
+      c.rotation.z = c.userData.roll;
       c.updateMatrixWorld(true);
       if (eng.blenderCam) { eng.blenderCam.quaternion.copy(c.quaternion); }
       syncTransformToControls(c); 
