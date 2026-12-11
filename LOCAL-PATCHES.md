@@ -1653,3 +1653,53 @@ The toggle used to write `textContent` in both branches, which would have
 flattened the icon and label spans into one string the first time it was
 pressed; both branches go through `setCameraViewButton()` now, which touches the
 label and keeps `aria-pressed` in step.
+
+## Icons were emoji because the hydration pass could not reach the template
+
+`fe-icons.js` was loaded and correct, and 35 glyphs still sat inside the studio
+screen. The reason is structural: the whole screen is a `<template>`, and a
+template's content is a detached `DocumentFragment` - `document.body` does not
+contain it, so `createTreeWalker(root, SHOW_TEXT)` never walked those nodes. The
+clone that reaches the page copies whatever the fragment held at parse time, so
+the toolbar and the sheets inside it kept their glyphs permanently.
+
+The studio toolbar had a second, independent problem: it was built from a table
+of emoji (`['add', '➕', 'Add 3D']`) and interpolated the glyph straight into the
+button's markup, so there was no placeholder for a later pass to fill even if
+the pass had got there.
+
+Fixes: `FEIcons.hydrateTemplates()` fills the fragments at the source, before
+any clone is made; `buildStudio` also hydrates the clone, for the placeholders
+the build writes into it at runtime; the toolbar and the recents card name an
+icon instead of carrying a glyph. In the shell, headings, action rows,
+environment presets and close buttons are `<i class="ico" data-ico>` now. The
+`<option>` labels are plain text: an SVG cannot live inside an option, and a
+glyph there is the one piece of the UI that stays a font.
+
+## Pan and Tilt banked the camera
+
+The scene camera used the default XYZ Euler order while Pan writes `rotation.y`
+and Tilt writes `rotation.x`. In XYZ, a pitch applied after a yaw rotates about
+an axis that is no longer the world's up - the horizon tilts, which is the "it
+leans to one angle" report. `YXZ` is the order a camera wants; every camera that
+becomes the scene camera keeps it.
+
+## Autofocus was a one-way switch that fought the sliders
+
+"Autofocus Active Target" set the checkbox and called `triggerAutofocus()`. From
+then on the per-frame aim re-aimed the camera at the focus target, so moving Pan
+or Tilt was overwritten on the next tick - the two controls appeared to move the
+camera the wrong way. It is a toggle now, the sheet's checkbox keeps it in step,
+and touching Pan, Tilt or Rotation releases the lock.
+
+## Depth of field was a CSS filter on the canvas
+
+`blur(px)` in the element's `filter` has no depth information, so the subject
+and the background were softened by the same amount: the control either did
+nothing visible or made the whole viewport mushy. It runs in the temporal pass
+now, which already has the depth texture - a view-space distance per pixel
+against the focal distance gives a circle of confusion, and the blur radius
+follows it. Two consequences worth knowing: the pass has to run whenever the
+effect is on, even with TAA off (a high-refresh display turns TAA off by
+default, and that used to take depth of field with it), and the hidden second
+enable switch is gone.
