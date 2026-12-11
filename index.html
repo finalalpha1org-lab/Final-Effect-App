@@ -2882,7 +2882,11 @@ i.ico, i[data-ico]{font-style:normal}
         <div class="cam-control"><span>Rotation Y</span><input id="cam-rot-y" type="range" min="-180" max="180" step=".1" value="0"><output id="out-rot-y">0°</output></div>
         <div class="cam-control"><span>Rotation Z</span><input id="cam-rot-z" type="range" min="-180" max="180" step=".1" value="0"><output id="out-rot-z">0°</output></div>
         <div class="cam-control"><span>Zoom</span><input id="cam-zoom" type="range" min=".25" max="10" step=".01" value="1"><output id="out-zoom">1.00×</output></div>
-        <div class="cam-control"><span>Pan</span><input id="cam-pan" type="range" min="-90" max="90" step=".1" value="0"><output id="out-pan">0°</output></div>
+        <!-- Pan is a full turn: the camera starts at -135 degrees from the
+             straight-on view, and a -90..90 slider could not even show that,
+             let alone drag back to it. Tilt stays -90..90 because that is the
+             whole of the vertical axis. -->
+        <div class="cam-control"><span>Pan</span><input id="cam-pan" type="range" min="-180" max="180" step=".1" value="0"><output id="out-pan">0°</output></div>
         <div class="cam-control"><span>Tilt</span><input id="cam-tilt" type="range" min="-90" max="90" step=".1" value="0"><output id="out-tilt">0°</output></div>
       </div></details>
 
@@ -8709,6 +8713,11 @@ FE.register('core',{
     // b) sceneCamera: The actual 3D Scene Camera affected by panel settings
     let sceneCamera=new THREE.PerspectiveCamera(39.6,w/h,.1,1000);
     let sceneCameraTarget=new THREE.Vector3(0,0,0);
+    /* The camera's roll, in radians, held here rather than read back from the
+       euler. OrbitControls re-aims the camera at its target on every frame with
+       lookAt, and lookAt writes the whole rotation - a roll stored only in
+       rotation.z is wiped by the next tick. */
+    let sceneCameraRoll = 0;
     sceneCamera.position.set(-4.5, 3.5, 4.5);
     /* YXZ, the order a camera wants. The Pan and Tilt sliders write rotation.y
        and rotation.x, and at the default XYZ order a tilt applied after a pan
@@ -9388,6 +9397,15 @@ FE.register('core',{
         this.oc.update();
       }
 
+      /* Re-apply the camera's roll after the orbit update, because update()
+         re-aims the camera and lookAt zeroes it. This is also the frame's own
+         correction: the roll is part of the state, not something a slider left
+         behind in the euler. */
+      if (sceneCameraRoll && this.oc?.object === this.sceneCamera) {
+        this.sceneCamera.rotateZ(sceneCameraRoll);
+        this.sceneCamera.updateMatrixWorld(true);
+      }
+
       // Dynamic continuous autofocus if enabled (cached: this runs every frame)
       if (this._afCheck === undefined) this._afCheck = document.getElementById('cam-autofocus');
       const afCheck = this._afCheck;
@@ -9578,12 +9596,26 @@ function syncCameraSlidersFromScene() {
   if (posY && document.activeElement !== posY) { posY.value = c.position.y.toFixed(2); const o=out('out-pos-y'); if(o) o.textContent=c.position.y.toFixed(2); }
   if (posZ && document.activeElement !== posZ) { posZ.value = c.position.z.toFixed(2); const o=out('out-pos-z'); if(o) o.textContent=c.position.z.toFixed(2); }
 
+  /* Read back the orbit angles, not the euler. The euler is whatever lookAt
+     last produced, so showing it is why a slider used to report a number that
+     had nothing to do with where the camera was pointing after the next frame. */
   const rotX = document.getElementById('cam-rot-x');
   const rotY = document.getElementById('cam-rot-y');
   const rotZ = document.getElementById('cam-rot-z');
-  const degX = THREE.MathUtils.radToDeg(c.rotation.x).toFixed(1);
-  const degY = THREE.MathUtils.radToDeg(c.rotation.y).toFixed(1);
-  const degZ = THREE.MathUtils.radToDeg(c.rotation.z).toFixed(1);
+  /* The orbit angles are read from where the camera is, with the euler as the
+     fallback for a camera that has no target (a stub, or a perspective camera
+     used only for the preview). */
+  const orbit = typeof sceneCameraYawPitch === 'function'
+    ? sceneCameraYawPitch(eng)
+    : { yaw: c.rotation.y, pitch: c.rotation.x };
+  const degX = THREE.MathUtils.radToDeg(orbit.pitch).toFixed(1);
+  /* Pan 0 is the straight-on view, so the slider is the yaw expressed the way a
+     viewer thinks of it - and wrapped into -180..180, because atan2 returns
+     0..360 and the slider's range starts at -180. Without the wrap the value
+     reads 321 instead of -38 and the slider cannot show it. */
+  const panDeg = ((180 - THREE.MathUtils.radToDeg(orbit.yaw) + 180) % 360 + 360) % 360 - 180;
+  const degY = panDeg.toFixed(1);
+  const degZ = THREE.MathUtils.radToDeg(typeof sceneCameraRoll === 'number' ? sceneCameraRoll : c.rotation.z).toFixed(1);
   if (rotX && document.activeElement !== rotX) { rotX.value = degX; const o=out('out-rot-x'); if(o) o.textContent=degX+'°'; }
   if (rotY && document.activeElement !== rotY) { rotY.value = degY; const o=out('out-rot-y'); if(o) o.textContent=degY+'°'; }
   if (rotZ && document.activeElement !== rotZ) { rotZ.value = degZ; const o=out('out-rot-z'); if(o) o.textContent=degZ+'°'; }
@@ -9630,6 +9662,51 @@ function getConfiguredCameraFocusTarget(eng, camera, out = null) {
     return point.addScaledVector(forward, focusDistance);
   }
   return eng.sceneCameraTarget ? copy(eng.sceneCameraTarget) : (out ? out.set(0, 0, 0) : new THREE.Vector3(0, 0, 0));
+}
+
+/* Pan and Tilt move the camera on a sphere around the point it is looking at.
+   They used to write rotation.y and rotation.x, and that cannot work here:
+   OrbitControls re-aims the camera at its target with lookAt on every frame, so
+   a rotation written by a slider is gone before the next one - the value snaps
+   back and the view jumps. Orbiting is the same model the controls already use
+   (position + target), so the result survives the update. */
+function orbitSceneCameraTo(eng, yawRad, pitchRad) {
+  const camera = eng && eng.sceneCamera;
+  if (!camera) return;
+  const target = eng.sceneCameraTarget?.isVector3 ? eng.sceneCameraTarget : new THREE.Vector3(0, 0, 0);
+  const radius = Math.max(0.01, camera.position.distanceTo(target));
+  const cosPitch = Math.cos(pitchRad);
+  camera.position.set(
+    target.x + radius * cosPitch * Math.sin(yawRad),
+    target.y + radius * Math.sin(pitchRad),
+    target.z + radius * cosPitch * Math.cos(yawRad)
+  );
+  camera.up.set(0, 1, 0);
+  camera.lookAt(target);
+  if (eng.oc && eng.oc.object === camera) {
+    eng.oc.target.copy(target);
+    eng.oc.update();
+  }
+  camera.updateMatrixWorld(true);
+  if (eng.blenderCam) {
+    eng.blenderCam.position.copy(camera.position);
+    eng.blenderCam.quaternion.copy(camera.quaternion);
+    eng.blenderCam.updateMatrixWorld(true);
+  }
+}
+
+/* The yaw and pitch the sliders show are read back from where the camera is,
+   so dragging the viewport and then touching a slider cannot disagree. */
+function sceneCameraYawPitch(eng) {
+  const camera = eng && eng.sceneCamera;
+  if (!camera) return { yaw: 0, pitch: 0 };
+  const target = eng.sceneCameraTarget?.isVector3 ? eng.sceneCameraTarget : new THREE.Vector3(0, 0, 0);
+  const off = camera.position.clone().sub(target);
+  const radius = Math.max(1e-6, off.length());
+  return {
+    yaw: Math.atan2(off.x, off.z),
+    pitch: Math.asin(Math.max(-1, Math.min(1, off.y / radius))),
+  };
 }
 
 function aimSceneCameraAtConfiguredFocus(camera, eng) {
@@ -10221,42 +10298,49 @@ document.querySelectorAll('#camera-sheet input[type=range]').forEach(el => {
       aimSceneCameraAtConfiguredFocus(c, eng);
       syncTransformToControls(c, true); 
     }
+    /* Rotation X and Rotation Y are the same two axes Pan and Tilt drive, and
+       they were broken the same way - a value written into the euler is gone at
+       the next OrbitControls update. They orbit too, and keep the twin sliders
+       in step. Rotation Z is the roll, which is state now. */
     else if (el.id === 'cam-rot-x') { 
-      c.rotation.x = THREE.MathUtils.degToRad(val); 
-      if (eng.blenderCam) eng.blenderCam.rotation.x = c.rotation.x; 
+      releaseAimForManualLook();
+      const cur = sceneCameraYawPitch(eng);
+      orbitSceneCameraTo(eng, cur.yaw, THREE.MathUtils.degToRad(val));
       const tilt = document.getElementById('cam-tilt'); if (tilt) { tilt.value = val; const o=out('out-tilt'); if(o) o.textContent=val+'°'; }
       syncTransformToControls(c); 
     }
     else if (el.id === 'cam-rot-y') { 
-      c.rotation.y = THREE.MathUtils.degToRad(val); 
-      if (eng.blenderCam) eng.blenderCam.rotation.y = c.rotation.y; 
+      releaseAimForManualLook();
+      const cur = sceneCameraYawPitch(eng);
+      orbitSceneCameraTo(eng, THREE.MathUtils.degToRad(val), cur.pitch);
       const pan = document.getElementById('cam-pan'); if (pan) { pan.value = val; const o=out('out-pan'); if(o) o.textContent=val+'°'; }
       syncTransformToControls(c); 
     }
     else if (el.id === 'cam-rot-z') { 
-      c.rotation.z = THREE.MathUtils.degToRad(val); 
-      if (eng.blenderCam) eng.blenderCam.rotation.z = c.rotation.z; 
+      sceneCameraRoll = THREE.MathUtils.degToRad(val);
+      c.rotateZ(sceneCameraRoll);
+      c.updateMatrixWorld(true);
+      if (eng.blenderCam) { eng.blenderCam.quaternion.copy(c.quaternion); }
       syncTransformToControls(c); 
     }
     else if (el.id === 'cam-zoom') { setCameraZoom(c, val); }
+    /* Pan sweeps the camera around the target and Tilt raises or lowers it.
+       Both move the camera's position on a sphere - see orbitSceneCameraTo for
+       why rotation cannot be written directly. Pan 0 is the straight-on view,
+       Tilt 0 is level with the target, and Tilt +90 is directly overhead. */
     else if (el.id === 'cam-pan') { 
       releaseAimForManualLook();
-      c.rotation.y = THREE.MathUtils.degToRad(val); 
-      if (eng.blenderCam) eng.blenderCam.rotation.y = c.rotation.y; 
+      const cur = sceneCameraYawPitch(eng);
+      orbitSceneCameraTo(eng, THREE.MathUtils.degToRad(val), cur.pitch);
       const rotY = document.getElementById('cam-rot-y'); if (rotY) { rotY.value = val; const o=out('out-rot-y'); if(o) o.textContent=val+'°'; }
       syncTransformToControls(c); 
     }
     else if (el.id === 'cam-tilt') { 
       releaseAimForManualLook();
-      c.rotation.x = THREE.MathUtils.degToRad(val); 
-      if (eng.blenderCam) eng.blenderCam.rotation.x = c.rotation.x; 
+      const cur = sceneCameraYawPitch(eng);
+      orbitSceneCameraTo(eng, cur.yaw, THREE.MathUtils.degToRad(val));
       const rotX = document.getElementById('cam-rot-x'); if (rotX) { rotX.value = val; const o=out('out-rot-x'); if(o) o.textContent=val+'°'; }
       syncTransformToControls(c); 
-    }
-    else if (el.id === 'cam-rot-x' || el.id === 'cam-rot-y') {
-      /* Same rule for the rotation sliders: they are the fine control, and an
-         aim that runs every frame would overwrite them on the next tick. */
-      releaseAimForManualLook();
     }
     // 3. Focus
     else if (el.id === 'cam-focus-distance') {

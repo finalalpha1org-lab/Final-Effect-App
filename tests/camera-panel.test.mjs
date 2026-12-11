@@ -323,3 +323,43 @@ test('depth of field is per pixel, and one switch turns it on', () => {
   assert.match(html, /this\.taa\.ok && \(this\.taa\.enabled \|\| this\.taa\.dofEnabled\)\) this\.taa\.render\(/,
     'the engine picks the pass whenever it draws the depth effect');
 });
+
+test('Pan and Tilt orbit the camera, because a written rotation does not survive a frame', () => {
+  /* This is the actual bug, and it took three attempts to see it. Writing
+     rotation.y / rotation.x looks correct in a unit test - the value is there -
+     but OrbitControls.update() re-aims the camera at its target with lookAt on
+     every frame, and lookAt rewrites the whole rotation. The slider's value was
+     gone before the next frame: the view snapped back and the number jumped.
+     Orbiting changes the camera's position on a sphere instead, which is the
+     same model OrbitControls keeps, so update() leaves it alone. */
+  assert.match(html, /function orbitSceneCameraTo\(eng, yawRad, pitchRad\)/);
+  const orbit = html.slice(html.indexOf('function orbitSceneCameraTo'), html.indexOf('function sceneCameraYawPitch'));
+  assert.match(orbit, /camera\.position\.set\(/, 'it moves the camera');
+  assert.match(orbit, /camera\.lookAt\(target\)/, 'and aims it at the target it orbits');
+  assert.match(orbit, /eng\.oc\.update\(\)/, 'and tells the controls, so the next frame agrees');
+  assert.ok(!/rotation\.[xyz]\s*=/.test(orbit), 'it must not write the rotation - that is what got wiped');
+
+  const pan = html.slice(html.indexOf("else if (el.id === 'cam-pan')"), html.indexOf("else if (el.id === 'cam-tilt')"));
+  assert.match(pan, /orbitSceneCameraTo\(/, 'Pan orbits');
+  assert.ok(!/rotation\.y\s*=/.test(pan), 'Pan must not write rotation.y');
+  const tilt = html.slice(html.indexOf("else if (el.id === 'cam-tilt')"), html.indexOf('// 3. Focus'));
+  assert.match(tilt, /orbitSceneCameraTo\(/, 'Tilt orbits');
+  assert.ok(!/rotation\.x\s*=/.test(tilt), 'Tilt must not write rotation.x');
+
+  /* The readback has to come from the position, and be wrapped: the initial
+     view sits at pan -135, and atan2 reports it as 225. */
+  const sync = html.slice(html.indexOf('function syncCameraSlidersFromScene'), html.indexOf('function getConfiguredCameraFocusTarget'));
+  assert.match(sync, /sceneCameraYawPitch\(eng\)/, 'the sliders read the orbit, not the euler');
+  assert.match(sync, /% 360 \+ 360\) % 360 - 180/, 'and wrap into -180..180');
+  /* Pan covers a full turn: -135 is where the camera starts. */
+  assert.match(html, /id="cam-pan" type="range" min="-180" max="180"/,
+    'a -90..90 slider cannot even show the starting pan of -135');
+});
+
+test('roll is state, because lookAt zeroes rotation.z every frame', () => {
+  assert.match(html, /let sceneCameraRoll = 0;/);
+  const loop = html.slice(html.indexOf('sceneCameraRoll && this.oc?.object'), html.indexOf('sceneCameraRoll && this.oc?.object') + 260);
+  assert.match(loop, /rotateZ\(sceneCameraRoll\)/, 'the roll is re-applied after the orbit update');
+  const rz = html.slice(html.indexOf("el.id === 'cam-rot-z'"), html.indexOf("el.id === 'cam-zoom'"));
+  assert.match(rz, /sceneCameraRoll = THREE\.MathUtils\.degToRad\(val\)/, 'the slider sets the state');
+});

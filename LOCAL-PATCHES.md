@@ -1703,3 +1703,36 @@ follows it. Two consequences worth knowing: the pass has to run whenever the
 effect is on, even with TAA off (a high-refresh display turns TAA off by
 default, and that used to take depth of field with it), and the hidden second
 enable switch is gone.
+
+## Pan/Tilt: orbit the camera, don't write the rotation
+
+The Pan and Tilt sliders wrote `camera.rotation.y` and `camera.rotation.x`, and
+the value was correct at the moment it was written. It was gone one frame later:
+`OrbitControls.update()` runs every tick and finishes by aiming the camera at its
+target with `lookAt`, which rewrites the entire rotation. The slider then read the
+value back, saw the old number, and snapped to it — the view jumped and the number
+disagreed with the picture. It looked like the sliders were mislabelled, or like
+the camera had rolled, and neither was true.
+
+Rotation order was a red herring. YXZ was already correct and Euler `z` stayed at
+0 through every pan and tilt. The real fault was ownership: two things claimed the
+camera's orientation each frame, and the controls won.
+
+Pan and Tilt are now orbit moves (`orbitSceneCameraTo`): the camera travels on a
+sphere around `sceneCameraTarget` and is aimed at it, which is the same model
+OrbitControls keeps, so `update()` agrees instead of undoing it. Pan 0 is the
+straight-on view and Tilt 0 is level with the target; the whole 360° of yaw is
+reachable, because the camera starts at pan −135 and a −90..90 slider could not
+even display that. Rotation X and Y are the same two axes and orbit the same way,
+and the readback (`sceneCameraYawPitch`) derives both numbers from the camera's
+position instead of the euler, wrapped into −180..180 — `atan2` reports the
+starting view as 225 rather than −135.
+
+Roll is the one value that cannot live in the euler, so it does not: `sceneCameraRoll`
+holds it and the render loop re-applies it with `rotateZ` right after the orbit
+update, which is also the only place it survives `lookAt`.
+
+`tests/camera-orbit.test.mjs` runs the real maths against the real three.js. It
+asserts both halves: an orbit survives `update()`, and the old rotation write does
+not. The second test is deliberately failing-by-design evidence — if it ever
+passes, the controls model changed and this code should be revisited.
