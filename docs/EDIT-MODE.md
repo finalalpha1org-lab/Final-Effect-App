@@ -357,6 +357,44 @@ fe_edit_undo_push   fe_edit_undo   fe_edit_redo
 fe_edit_undo_depth  fe_edit_redo_depth   fe_edit_undo_clear
 ```
 
+## What transforms turn about, and which edges are drawn
+
+Two kernel settings were reachable only from a script until they got a control;
+both change what the next action does rather than what is selected.
+
+**Pivot** (`fe_edit_set_pivot`). Rotate and scale turn about a point. Mode 0 is
+the median of the selection; mode 1 is the 3D cursor, read from the app's own
+`eng.cursor3d` so the pivot and the cursor on screen cannot disagree. The
+control offers those two and no more.
+
+Mode 2 exists in the kernel's signature and is **not implemented**: `pivotPoint`
+tests `g_pivotMode == 1`, and everything else including 2 falls through to the
+median. Measured over a cube scaled 2× with the cursor parked at (5,0,0):
+
+| mode | x range after scale |
+| --- | --- |
+| 0 median | −2 … 2 |
+| 1 cursor | −7 … 0 |
+| 2 "individual" | −2 … 2 — identical to median |
+
+So it is not in the dropdown. A third option that silently behaves as the first
+is the kind of control this mode is meant not to have.
+
+**Display angle** (`fe_edit_set_display_angle`). The edge table is built from
+triangles, so a triangulated quad carries a diagonal and a fan carries spokes.
+The kernel hides an edge whose two triangles are within this angle of each
+other. The default is the kernel's own `0.6 rad` (34°). Measured on a folded
+pair of triangles (one flat, one at ~40°):
+
+| angle | edges drawn |
+| --- | --- |
+| 0–20° | 5 (the fold reads as one face) |
+| 45–180° | 4 (the fold is a real crease and is drawn) |
+
+Both are applied when Edit Mode is entered, so a session does not depend on
+touching the controls first, and both are exposed as `FEEditMode.setPivot()` /
+`setDisplayAngle()` so a shortcut or a test can drive them without the DOM.
+
 ## Limits
 
 - 16 384 vertices, 32 768 triangles, 65 536 edges. A larger mesh is refused by
@@ -391,3 +429,47 @@ fe_edit_undo_depth  fe_edit_redo_depth   fe_edit_undo_clear
 - `tests/edit-mode-bridge.test.mjs` — drives `edit-mode.js` against the real
   kernel with a stub three.js: upload, tool calls, geometry write-back, flat
   shading, undo, and the canonical mesh coming back on exit.
+
+## The panel's own layout
+
+The sheet is a flex column with a fixed bottom edge, so every direct child of
+it is a flex item, and a flex item shrinks by default. The rule that prevented
+that named `#edit-sheet-head`; the element carries the class `edit-sheet-head`
+and the id `edit-category-bar`. No element ever had the id, so the rule was
+dead and the category row, the mode row and the tool row all compressed until
+their labels were cut in half.
+
+The arrangement now:
+
+| Row | Scrolls? | Notes |
+| --- | --- | --- |
+| `.sheet-grip` | no | first child, the handle |
+| `.edit-sheet-head` | no | categories, See through, Snap, Done |
+| `#edit-sheet-body` | **yes** | everything else, `flex: 1 1 auto; min-height: 0` |
+
+`min-height: 0` is the part that is easy to leave out: without it a flex child
+refuses to shrink below its content and pushes the fixed rows out of the panel
+rather than scrolling, which looks like a panel that grew a tail.
+
+Rows appear when they apply to the selected tool:
+
+| Row | Tools it appears for |
+| --- | --- |
+| amount slider | whichever tool declares `amount` |
+| axis | `move`, `rotate`, `scale`, `shear`, `bend`, `align` |
+| proportional | `edit-prop` toggle |
+| pivot / edge angle | the Transform category, and Extrude |
+| exact | `exact` |
+
+The pivot row is a three-column grid rather than one line of five items. Side
+by side it wants about 380px and a phone gives the sheet 320, which is how the
+`34°` readout ended up clipped at the right edge of the panel.
+
+## Resizing the panel
+
+The handle drags up to a ceiling and down to a floor. The ceiling is 62% of the
+viewport for the edit sheet (`SHEET_CEILING`), and `ceilingFor` always adds
+90px above the measured height so a resting panel is never already at its cap -
+at the old 34% it effectively was, and the handle looked dead. The floor
+(`floorFor`) lets a capped sheet be pulled down to make room for the model
+without being closed; a sheet with no ceiling still refuses to shrink.

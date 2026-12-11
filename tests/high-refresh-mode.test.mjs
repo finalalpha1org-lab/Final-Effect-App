@@ -45,7 +45,7 @@ test('high refresh mode trades temporal AA and shadow resolution for frame rate'
   assert.ok(!source.includes('setPixelRatio'), 'the toggle must not resize the viewport itself');
   const ceilings = bridge.slice(bridge.indexOf('const ceilings = window.__feHighRefresh'), bridge.indexOf('const floors = window.__feHighRefresh'));
   assert.match(ceilings, /\[1\.5, 1, 1\.25, 1\.5\]/, 'high refresh caps the render scale at 1.5x');
-  assert.match(ceilings, /Math\.min\(native, 2\)/, 'and full quality may reach the device ratio up to 2x');
+  assert.match(ceilings, /Math\.min\(native, 3\)/, 'and full quality may reach the device ratio');
 
   run(true);
   assert.equal(ctx.window.__feHighRefresh, true, 'the governor is asked for the high-refresh ceiling');

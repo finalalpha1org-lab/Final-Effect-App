@@ -258,46 +258,83 @@ button,select,input{font:inherit;color:inherit}button,select{cursor:pointer}
   border-top: 1px solid #34394d;
   box-shadow: 0 -10px 30px rgba(0, 0, 0, 0.7);
 }
+/* The header is a two-column grid, not a flex row. As a flex row the title,
+   the camera label and the toggle button all claimed their full text width,
+   and the close button - the last item, with margin-left:auto - was the one
+   pushed past the right edge and made unreachable on a phone. The second
+   column is `auto` and its children never shrink, so the close button keeps
+   its place; the first column is minmax(0,1fr) and truncates instead. */
 .camera-sheet-head {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  min-height: 48px;
-  padding: 8px 14px;
+  gap: 8px;
+  min-height: 44px;
+  padding: 6px 12px;
   background: #171a23;
   border-bottom: 1px solid #282c3c;
   flex: none;
 }
 .camera-sheet-title {
   display: flex;
-  align-items: center;
-  gap: 8px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
   min-width: 0;
 }
 .camera-sheet-title strong {
   font-size: 13px;
   font-weight: 700;
   color: #eef2ff;
+  line-height: 1.2;
 }
 .camera-sheet-title small {
-  color: #818cf8;
+  color: #8b93a7;
   font-size: 10px;
-  border: 1px solid #343a65;
-  border-radius: 999px;
-  padding: 2px 7px;
+  line-height: 1.2;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 .camera-header-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin-left: auto;
+  gap: 6px;
+  flex: none;
 }
 .camera-header-actions .btn {
-  padding: 6px 10px;
+  padding: 6px 9px;
   font-size: 11px;
   border-radius: 6px;
+  flex: none;
+}
+.camera-close {
+  width: 30px;
+  height: 30px;
+  min-width: 30px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  font-size: 14px;
+  line-height: 1;
+  color: #c7cddd;
+  background: #1e2230;
+  border: 1px solid #353b52;
+}
+.camera-close:active { background: #2a2f44; }
+/* On a narrow phone the toggle drops its word and keeps the icon, which is
+   what buys the close button its 30px back. The aria-label still names it. */
+@media (max-width: 430px) {
+  .camera-header-actions .cam-view-label { display: none; }
+  #btn-toggle-camera-view {
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    display: grid;
+    place-items: center;
+    font-size: 13px;
+  }
 }
 #btn-toggle-camera-view {
   color: #818cf8;
@@ -1965,18 +2002,55 @@ body.anim-graph-mode #anim-graph-channel{display:inline-flex}
    hard maximum, and it is the same number the grab handle stops at
    (SHEET_CEILING in the grip controller), so dragging the panel up cannot bury
    the model either. The body scrolls; the head does not. */
-#edit-sheet { max-height: min(34dvh, 280px); }
-#edit-sheet-tools { max-height: min(26dvh, 210px); overflow-y: auto; }
+/* The sheet itself does not scroll. Its height is spent on three fixed things -
+   the grip, the category row, and the settings at the bottom - and the body
+   between them takes whatever is left and scrolls inside it. `min-height: 0` on
+   that body is what lets a flex child actually shrink below its content; without
+   it the body pushes the fixed rows out of the panel instead of scrolling. */
+#edit-sheet {
+  max-height: min(58dvh, 460px);
+  overflow: hidden;
+}
+#edit-sheet-body {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+/* Nothing inside the body may be squeezed either. This is not the same rule as
+   the one on the sheet: a flex item whose own overflow is not `visible` - the
+   mode row has `overflow-x: auto` - gets an automatic minimum size of zero, so
+   it shrinks away completely and its buttons spill over the row below instead
+   of the body scrolling. That is the row of Vertices / Edges / Faces sitting
+   under the tool grid with its labels cut off. */
+#edit-sheet-body > * { flex: none; }
+#edit-sheet-body::-webkit-scrollbar { display: none; }
+#edit-sheet-tools { flex: none; }
 /* The category row and Done stay put while the body under them scrolls: the one
    button that leaves the mode must not be the thing that scrolled away. */
-#edit-sheet-head {
+/* This selector used to be an ID, and the element it names carries the class
+   only (#edit-category-bar). Every rule in it was therefore dead, and the one
+   that mattered was `flex: none`: without it the category row was a shrinkable
+   flex item in a 250px-tall sheet, so it, the mode row and the tool row all
+   compressed into each other and every label was sliced in half. It no longer
+   scrolls with anything, so it is not sticky either - it is simply the second
+   fixed row of the panel, under the grip. */
+.edit-sheet-head {
   flex: none;
-  position: sticky;
-  top: 0;
-  z-index: 2;
+  position: relative;
+  z-index: 3;
   background: rgba(17, 20, 28, 0.98);
   border-radius: 14px 14px 0 0;
 }
+/* Nothing in the sheet may be squeezed: a row that is too tall for the space
+   scrolls, it does not collapse into its neighbour. The body is the one
+   exception - taking the leftover height is its whole job. */
+#edit-sheet > * { flex: none; }
+#edit-sheet > #edit-sheet-body { flex: 1 1 auto; }
 /* Rows that carry a label and a control read as settings, and a setting is a
    stack: label above, control across the full width. Side by side they left the
    right-hand half of every row empty and squeezed a slider into a 60px slice. */
@@ -2063,34 +2137,56 @@ body.anim-graph-mode #anim-graph-channel{display:inline-flex}
   white-space: nowrap;
 }
 
+/* The tools wrap into a grid instead of running off the right edge. On a phone
+   a nowrap row showed four of the twelve Select tools and hid the rest behind a
+   sideways scroll nobody discovers - which is exactly "there is no order to the
+   tools": three quarters of them were not on screen. The grid puts the whole
+   category in front of the user at once, so the groups read as groups. */
 #edit-sheet-tools {
-  display: flex;
-  flex-wrap: nowrap;
-  align-items: center;
-  gap: 6px;
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-width: none;
-  -webkit-overflow-scrolling: touch;
+  display: grid;
+  /* Narrower cells, so a phone fits three to four per row instead of three and
+     the whole category is one short scroll rather than a long one. The user
+     asked for the tools smaller and scrollable, and a category is eight rows
+     tall on a 360px phone at anything wider than this. */
+  grid-template-columns: repeat(auto-fill, minmax(74px, 1fr));
+  align-items: stretch;
+  gap: 4px;
   padding-bottom: 2px;
 }
-#edit-sheet-tools::-webkit-scrollbar { display: none; }
+/* A group is a run of tools with a hairline drawn across the top of its first
+   cell: `::before` spans the row through a grid trick, but the simplest honest
+   thing is a rule under the previous tool. The separator element still exists
+   in the markup, so it takes a full row of the grid and draws one line. */
+.edit-tool-sep {
+  grid-column: 1 / -1;
+  display: block;
+  height: 1px;
+  background: #2a2f42;
+  margin: 3px 0 1px;
+}
 .edit-tool {
-  flex: none;
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 6px;
-  min-height: 38px;
-  padding: 7px 11px;
-  border-radius: 8px;
+  justify-content: flex-start;
+  gap: 4px;
+  min-width: 0;
+  min-height: 30px;
+  padding: 4px 6px;
+  border-radius: 7px;
   background: #1e2230;
   border: 1px solid #2a2f42;
   color: #cbd5e1;
-  font-size: 11.5px;
+  font-size: 10.5px;
   font-weight: 500;
-  line-height: 1.15;
+  line-height: 1.1;
+  /* A grid cell is not always wide enough for "Shrink / Fatten"; the label
+     clips rather than pushing the button out of its column. */
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
+.edit-tool .ico { width: 14px; height: 14px; flex: none; }
+.edit-tool > span { overflow: hidden; text-overflow: ellipsis; }
 .edit-tool .ico { width: 18px; height: 18px; }
 .edit-tool:active { transform: scale(.97); }
 .edit-tool.on {
@@ -2118,6 +2214,27 @@ body.anim-graph-mode #anim-graph-channel{display:inline-flex}
   padding: 6px 8px;
   font-size: 11px;
 }
+/* Pivot and the edge angle are two settings, not one wide row of five things.
+   Side by side they needed about 380px and a phone gives the sheet 320, so the
+   angle's readout was squeezed out of the panel entirely. Two short lines: a
+   label, then its control across the rest of the width. */
+/* An id selector outranks `.edit-sheet-row[hidden]`, so `display: grid` here
+   would beat `display: none` and the row could never be hidden at all - which
+   is what "the pivot controls sit there for every tool" was. The hidden state
+   is an explicit rule of equal weight, written after it. */
+#edit-pivot-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 5px 8px;
+  padding: 4px 0 2px;
+  border-top: 1px solid #23283a;
+}
+#edit-pivot-row > label { min-width: 0; white-space: nowrap; }
+#edit-pivot-row > select { grid-column: 2 / -1; width: 100%; min-width: 0; }
+#edit-pivot-row > input[type="range"] { min-width: 0; width: 100%; }
+#edit-pivot-row > output { min-width: 42px; text-align: right; }
+#edit-pivot-row[hidden] { display: none; }
 .edit-sheet-row .tool { padding: 6px 10px; font-size: 11px; }
 .edit-sheet-row input[type="number"] {
   flex: 1;
@@ -2154,7 +2271,9 @@ body.anim-graph-mode #anim-graph-channel{display:inline-flex}
 .sheet-grip {
   flex: none;
   /* Sticky, because two of these panels scroll as a whole: the handle must not
-     ride off the top of the screen with the content it is holding. */
+     ride off the top of the screen with the content it is holding. It is only
+     ever the first sticky thing in a sheet - the edit panel's category row sits
+     below it and pins under it rather than over it. */
   position: sticky;
   top: 0;
   display: flex;
@@ -2252,7 +2371,10 @@ body.anim-graph-mode #anim-graph-channel{display:inline-flex}
     left: 6px;
     right: 6px;
     bottom: calc(var(--tb) + var(--sb) + 6px);
-    max-height: min(56dvh, 250px);
+    /* 250px was not enough for the grip, the categories, a tool row and the
+       settings, so the rows compressed into each other. The ceiling is about
+       half the screen now; the body scrolls, the fixed rows do not move. */
+    max-height: min(62dvh, 430px);
     padding: 6px 8px 6px;
     gap: 4px;
   }
@@ -2384,6 +2506,24 @@ body.anim-graph-mode #anim-graph-channel{display:inline-flex}
 .ico-wrap{display:inline-flex;align-items:center;justify-content:center;line-height:0;vertical-align:-.16em;color:inherit;flex:none}
 .ico-wrap>.ico{display:block;width:1em;height:1em}
 button .ico-wrap, .tag .ico-wrap{pointer-events:none}
+/* A bare placeholder - <i class="ico" data-ico> with no wrapper - is not sized
+   by the rule above, and an SVG with no width would stretch to its container.
+   These are the surfaces that use one: a heading, an action row, a menu entry.
+   `flex: none` keeps them from being squeezed by long labels beside them. */
+.settings-section-title>.ico,
+.settings-action-btn>.ico,
+.ws-hdri-opt>.ico,
+.btn>.ico,
+.recent-icon>.ico,
+.export-action-btn>.ico{display:block;width:1em;height:1em;flex:none}
+.settings-section-title>.ico,
+.settings-action-btn>.ico{vertical-align:-.14em}
+/* The list-icon slots that used to hold a glyph at a fixed font size now hold
+   an SVG, so the size comes from the rule rather than from the font. */
+.export-card-icon>.ico{display:block;width:1.6em;height:1.6em}
+.recent-icon>.ico{display:block;width:22px;height:22px}
+/* <i> is italic by default; an icon box is not type. */
+i.ico, i[data-ico]{font-style:normal}
 
 /* ---------- Home ---------- */
 #home .home-tabs-bar{gap:8px;border-bottom:1px solid var(--fe-line);padding-bottom:10px}
@@ -2556,7 +2696,7 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
       <!-- 2. Finger Navigation & Controls -->
       <div class="settings-section">
         <div class="settings-section-title">
-          <span>🖐</span> Navigation & Touch Gestures
+          <i class="ico" data-ico="pin" data-size="15" aria-hidden="true"></i> Navigation & Touch Gestures
         </div>
         <div class="setting-item">
           <div class="setting-label">
@@ -2618,7 +2758,7 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
       <!-- 4. Workflow & Projects -->
       <div class="settings-section">
         <div class="settings-section-title">
-          <span>📁</span> Workflow & Projects
+          <i class="ico" data-ico="folder" data-size="15" aria-hidden="true"></i> Workflow & Projects
         </div>
         <div class="setting-item">
           <div class="setting-label">
@@ -2635,14 +2775,14 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
             <span>Reset 3D Scene</span>
             <small>Reset default cube, lighting and camera position</small>
           </div>
-          <button class="settings-action-btn" id="btn-reset-scene">🔄 Reset Scene</button>
+          <button class="settings-action-btn" id="btn-reset-scene"><i class="ico" data-ico="refresh" data-size="14" aria-hidden="true"></i> Reset Scene</button>
         </div>
         <div class="setting-item">
           <div class="setting-label">
             <span>Recent Projects</span>
             <small>Clear saved recent project sessions</small>
           </div>
-          <button class="settings-action-btn danger" id="btn-clear-recents">🗑️ Clear Recents</button>
+          <button class="settings-action-btn danger" id="btn-clear-recents"><i class="ico" data-ico="trash" data-size="14" aria-hidden="true"></i> Clear Recents</button>
         </div>
       </div>
     </div>
@@ -2651,7 +2791,7 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
 
 <!-- Shared slide-up drawer for general settings -->
 <aside id="drawer" aria-live="polite">
-  <header><span id="drawer-title"></span><button class="btn" id="drawer-close" aria-label="Close panel">✕</button></header>
+  <header><span id="drawer-title"></span><button class="btn" id="drawer-close" aria-label="Close panel"><i class="ico" data-ico="close" data-size="14" aria-hidden="true"></i></button></header>
   <div id="drawer-body"></div>
 </aside>
 <div id="toast" role="status"></div>
@@ -2660,8 +2800,8 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
 <div id="delete-modal" class="modal-backdrop" style="display:none;">
   <div class="modal-card">
     <div class="modal-header">
-      <span>🗑️ Delete Object</span>
-      <button class="modal-close" onclick="closeDeleteModal()">✕</button>
+      <span><i class="ico" data-ico="trash" data-size="15" aria-hidden="true"></i> Delete Object</span>
+      <button class="modal-close" onclick="closeDeleteModal()"><i class="ico" data-ico="close" data-size="14" aria-hidden="true"></i></button>
     </div>
     <div class="modal-body">
       <p id="delete-modal-msg">Are you sure you want to delete the selected object?</p>
@@ -2681,11 +2821,11 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
 <aside id="add-3d-sheet" aria-label="Add 3D Elements">
   <header class="add-3d-head">
     <div class="add-3d-title">
-      <span>➕</span>
+      <span><i class="ico" data-ico="plus" data-size="15" aria-hidden="true"></i></span>
       <strong>Add 3D Element</strong>
       <small>Spawn at 3D Cursor</small>
     </div>
-    <button class="add-3d-close" onclick="closeAdd3DModal()" aria-label="Close Add 3D Panel">✕</button>
+    <button class="add-3d-close" onclick="closeAdd3DModal()" aria-label="Close Add 3D Panel"><i class="ico" data-ico="close" data-size="14" aria-hidden="true"></i></button>
   </header>
   <div id="add-3d-body">
     <button class="add-3d-card-btn" onclick="addNewObjectAtCursor('cube')"><i data-ico="cube"></i><span>Cube</span></button>
@@ -2708,11 +2848,13 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
 ========================================================= -->
 <aside id="camera-sheet" aria-label="Camera Settings">
     <header class="camera-sheet-head">
-      <div class="camera-sheet-title"><span>📷</span><strong>Camera Settings</strong><small id="camera-selected-label">Camera 1</small></div>
+      <div class="camera-sheet-title">
+        <strong>Camera</strong>
+        <small id="camera-selected-label">Camera 1</small>
+      </div>
       <div class="camera-header-actions">
-
-        <button class="btn" id="btn-toggle-camera-view" type="button">🎥 View as Camera</button>
-        <button class="btn camera-close" id="camera-sheet-close" type="button" aria-label="Close Camera Settings" onclick="closeCameraSettings(event)">✕</button>
+        <button class="btn" id="btn-toggle-camera-view" type="button" aria-pressed="false"><span aria-hidden="true"><i class="ico" data-ico="video" data-size="15" aria-hidden="true"></i></span><span class="cam-view-label">Camera view</span></button>
+        <button class="btn camera-close" id="camera-sheet-close" type="button" aria-label="Close Camera Settings" onclick="closeCameraSettings(event)"><i class="ico" data-ico="close" data-size="14" aria-hidden="true"></i></button>
       </div>
     </header>
 
@@ -2722,7 +2864,7 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
       </div>
 
       <!-- 1. Lens (All open by default) -->
-      <details class="cam-section" open><summary>1. Lens</summary><div class="cam-section-content">
+      <details class="cam-section" open><summary>Lens</summary><div class="cam-section-content">
         <div class="cam-control wide"><span>Focal Length</span><input id="cam-focal" type="range" min="14" max="200" step=".1" value="50"><output id="out-focal">50 mm</output></div>
         <div class="cam-control"><span>Lens Type</span><select id="cam-lens-type"><option value="perspective">Perspective</option><option value="orthographic">Orthographic</option></select><output></output></div>
         <div class="cam-control wide"><span>Field of View</span><input id="cam-fov" type="range" min="10" max="120" step=".1" value="39.6"><output id="out-fov">39.6°</output></div>
@@ -2732,7 +2874,7 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
       </div></details>
 
       <!-- 2. Camera Transform -->
-      <details class="cam-section" open><summary>2. Camera Transform</summary><div class="cam-section-content">
+      <details class="cam-section" open><summary>Camera Transform</summary><div class="cam-section-content">
         <div class="cam-control"><span>Position X</span><input id="cam-pos-x" type="range" min="-20" max="20" step=".01" value="-4.5"><output id="out-pos-x">-4.50</output></div>
         <div class="cam-control"><span>Position Y</span><input id="cam-pos-y" type="range" min="-10" max="20" step=".01" value="3.5"><output id="out-pos-y">3.50</output></div>
         <div class="cam-control"><span>Position Z</span><input id="cam-pos-z" type="range" min="-20" max="20" step=".01" value="4.5"><output id="out-pos-z">4.50</output></div>
@@ -2740,33 +2882,41 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
         <div class="cam-control"><span>Rotation Y</span><input id="cam-rot-y" type="range" min="-180" max="180" step=".1" value="0"><output id="out-rot-y">0°</output></div>
         <div class="cam-control"><span>Rotation Z</span><input id="cam-rot-z" type="range" min="-180" max="180" step=".1" value="0"><output id="out-rot-z">0°</output></div>
         <div class="cam-control"><span>Zoom</span><input id="cam-zoom" type="range" min=".25" max="10" step=".01" value="1"><output id="out-zoom">1.00×</output></div>
-        <div class="cam-control"><span>Pan</span><input id="cam-pan" type="range" min="-90" max="90" step=".1" value="0"><output id="out-pan">0°</output></div>
+        <!-- Pan is a full turn: the camera starts at -135 degrees from the
+             straight-on view, and a -90..90 slider could not even show that,
+             let alone drag back to it. Tilt stays -90..90 because that is the
+             whole of the vertical axis. -->
+        <div class="cam-control"><span>Pan</span><input id="cam-pan" type="range" min="-180" max="180" step=".1" value="0"><output id="out-pan">0°</output></div>
         <div class="cam-control"><span>Tilt</span><input id="cam-tilt" type="range" min="-90" max="90" step=".1" value="0"><output id="out-tilt">0°</output></div>
       </div></details>
 
       <!-- 3. Focus -->
-      <details class="cam-section" open><summary>3. Focus</summary><div class="cam-section-content">
+      <details class="cam-section" open><summary>Focus</summary><div class="cam-section-content">
         <div class="cam-control"><span>Focus Distance</span><input id="cam-focus-distance" type="range" min=".1" max="50" step=".01" value="6"><output id="out-focus-distance">6.00 m</output></div>
         <div class="cam-toggle"><span>Autofocus</span><input id="cam-autofocus" type="checkbox"></div>
         <div class="cam-control"><span>Focus Point</span><select id="cam-focus-point"><option value="active">Active Mesh</option><option value="cube">Cube</option><option value="center" selected>Scene Center [0, 0, 0]</option><option value="camera">Camera Forward</option></select></div>
         <div class="cam-control"><span>Tracking</span><select id="cam-focus-tracking"><option value="none" selected>None (Free Rotation)</option><option value="active">Active Mesh</option><option value="cube">Cube</option></select></div>
         <div class="cam-toggle"><span>Focus Peaking</span><input id="cam-focus-peaking" type="checkbox"></div>
         <div style="display:flex; gap:8px; margin-top:2px;">
-          <button type="button" class="btn" id="btn-snap-focus" style="flex:1; background:#1e2433; border:1px solid #6366f1; color:#818cf8; font-weight:600; font-size:11px; padding:6px 8px; border-radius:6px;">🎯 Autofocus Active Target</button>
+          <button type="button" class="btn" id="btn-snap-focus" aria-pressed="false" style="flex:1; background:#1e2433; border:1px solid #6366f1; color:#818cf8; font-weight:600; font-size:11px; padding:6px 8px; border-radius:6px;"><i class="ico" data-ico="target" data-size="13" aria-hidden="true"></i> <span id="btn-snap-focus-label">Autofocus Active Target</span></button>
         </div>
       </div></details>
 
       <!-- 4. Depth of Field -->
-      <details class="cam-section" open><summary>4. Depth of Field</summary><div class="cam-section-content">
+      <details class="cam-section" open><summary>Depth of Field</summary><div class="cam-section-content">
+        <!-- Two switches governed the same thing: this checkbox AND the Bokeh
+             Effect switch below AND the shape and size selects, all of which
+             had to be on for anything to happen. Ticking "Enable Depth of
+             Field" and seeing nothing change was the natural result. One switch
+             now enables the effect; shape and size shape it. -->
         <div class="cam-toggle"><span>Enable Depth of Field</span><input id="cam-dof" type="checkbox"></div>
-        <div class="cam-toggle"><span>Bokeh Effect</span><input id="cam-bokeh-toggle" type="checkbox" checked></div>
         <div style="display:flex; gap:8px; margin:2px 0;">
-          <button type="button" class="btn" id="btn-bokeh-off" style="flex:1; background:#222634; border:1px solid #475569; color:#f87171; font-weight:600; font-size:11px; padding:6px 8px; border-radius:6px;">⊘ Turn Bokeh / DoF Off</button>
+          <button type="button" class="btn" id="btn-bokeh-off" style="flex:1; background:#222634; border:1px solid #475569; color:#f87171; font-weight:600; font-size:11px; padding:6px 8px; border-radius:6px;"><i class="ico" data-ico="ban" data-size="13" aria-hidden="true"></i> Turn Bokeh / DoF Off</button>
         </div>
         <div class="cam-control"><span>F-Stop</span><input id="cam-aperture" type="range" min="1.2" max="22" step=".1" value="2.8"><output id="out-aperture">f/2.8</output></div>
         <div class="cam-control"><span>Blur Amount</span><input id="cam-blur" type="range" min="0" max="1" step=".01" value=".35"><output id="out-blur">35%</output></div>
         <div class="cam-control"><span>Bokeh Shape</span><select id="cam-bokeh">
-          <option value="off">Off (Disable Bokeh)</option>
+          <option value="off">Off</option>
           <option value="circle" selected>Circle (Smooth)</option>
           <option value="hex">Hexagon (6 Blades)</option>
           <option value="oct">Octagon (8 Blades)</option>
@@ -2781,7 +2931,7 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
       </div></details>
 
       <!-- 5. Exposure -->
-      <details class="cam-section" open><summary>5. Exposure</summary><div class="cam-section-content">
+      <details class="cam-section" open><summary>Exposure</summary><div class="cam-section-content">
         <div class="cam-control"><span>Exposure</span><input id="cam-exposure" type="range" min="-5" max="5" step=".01" value="0"><output id="out-exposure">0.00</output></div>
         <div class="cam-control"><span>ISO</span><input id="cam-iso" type="range" min="100" max="6400" step="100" value="400"><output id="out-iso">400</output></div>
         <div class="cam-control"><span>Shutter Speed</span><select id="cam-shutter"><option value="15">1/15</option><option value="30">1/30</option><option value="48">1/48</option><option value="50">1/50</option><option value="60" selected>1/60</option><option value="120">1/120</option><option value="250">1/250</option><option value="500">1/500</option><option value="1000">1/1000</option></select></div>
@@ -2789,14 +2939,14 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
       </div></details>
 
       <!-- 6. White Balance -->
-      <details class="cam-section" open><summary>6. White Balance</summary><div class="cam-section-content">
+      <details class="cam-section" open><summary>White Balance</summary><div class="cam-section-content">
         <div class="cam-toggle"><span>Auto White Balance</span><input id="cam-wb-auto" type="checkbox" checked></div>
         <div class="cam-control"><span>Kelvin</span><input id="cam-kelvin" type="range" min="2000" max="10000" step="100" value="6500"><output id="out-kelvin">6500 K</output></div>
         <div class="cam-control"><span>Tint</span><input id="cam-tint" type="range" min="-100" max="100" step="1" value="0"><output id="out-tint">0</output></div>
       </div></details>
 
       <!-- 7. Image / Sensor -->
-      <details class="cam-section" open><summary>7. Image / Sensor</summary><div class="cam-section-content">
+      <details class="cam-section" open><summary>Image / Sensor</summary><div class="cam-section-content">
         <div class="cam-control"><span>Sensor</span><select id="cam-sensor"><option value="fullframe">Full Frame 35mm</option><option value="apsc">APS-C</option><option value="m43">Micro 4/3</option><option value="red8k">RED 8K</option></select></div>
         <div class="cam-control"><span>Resolution</span><select id="cam-resolution"><option value="1920x1080">1920×1080</option><option value="3840x2160" selected>3840×2160</option><option value="7680x4320">7680×4320</option><option value="1080x1920">1080×1920</option><option value="custom">Custom / Viewport</option></select></div>
         <div class="cam-control"><span>Crop Preset</span><select id="cam-crop"><option value="1">Full Frame 1.0×</option><option value="1.5">APS-C 1.5×</option><option value="2">Micro 4/3 2.0×</option><option value=".88">RED 8K 0.88×</option></select></div>
@@ -2804,14 +2954,14 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
       </div></details>
 
       <!-- 8. Stabilization -->
-      <details class="cam-section" open><summary>8. Stabilization</summary><div class="cam-section-content">
+      <details class="cam-section" open><summary>Stabilization</summary><div class="cam-section-content">
         <div class="cam-control"><span>Mode</span><select id="cam-stab-mode"><option value="off">Off</option><option value="optical">Optical</option><option value="digital">Digital</option></select></div>
         <div class="cam-control"><span>Smoothness</span><input id="cam-stab-smooth" type="range" min="0" max="1" step=".01" value=".5"><output id="out-stab-smooth">50%</output></div>
         <div class="cam-control"><span>Strength</span><input id="cam-stab-strength" type="range" min="0" max="1" step=".01" value=".5"><output id="out-stab-strength">50%</output></div>
       </div></details>
 
       <!-- 9. Composition Overlays -->
-      <details class="cam-section" open><summary>9. Composition Overlays</summary><div class="cam-section-content">
+      <details class="cam-section" open><summary>Composition Overlays</summary><div class="cam-section-content">
         <div class="cam-toggle"><span>Grid</span><input id="ov-grid" type="checkbox"></div>
         <div class="cam-toggle"><span>Rule of Thirds</span><input id="ov-thirds" type="checkbox"></div>
         <div class="cam-toggle"><span>Center Crosshair</span><input id="ov-center" type="checkbox"></div>
@@ -2820,7 +2970,7 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
       </div></details>
 
       <!-- 10. Advanced / Cinematic -->
-      <details class="cam-section" open><summary>10. Advanced / Cinematic</summary><div class="cam-section-content">
+      <details class="cam-section" open><summary>Advanced / Cinematic</summary><div class="cam-section-content">
         <div class="cam-toggle"><span>Motion Blur</span><input id="fx-motion-blur" type="checkbox"></div>
         <div class="cam-control"><span>Shutter Angle</span><input id="fx-shutter-angle" type="range" min="1" max="360" step="1" value="180"><output id="out-shutter-angle">180°</output></div>
         <div class="cam-control"><span>Vignette</span><input id="fx-vignette" type="range" min="0" max="1" step=".01" value="0"><output id="out-vignette">0%</output></div>
@@ -2837,11 +2987,11 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
 <aside id="light-sheet" aria-label="Light Settings" hidden>
   <header class="light-sheet-head">
     <div class="light-sheet-title">
-      <span>💡</span><strong>Light Settings</strong>
+      <span><i class="ico" data-ico="info" data-size="15" aria-hidden="true"></i></span><strong>Light Settings</strong>
       <small id="light-selected-label">Point Light 1</small>
     </div>
     <div class="light-header-actions">
-      <button class="btn light-close" id="light-sheet-close" type="button" aria-label="Close Light Settings" onclick="closeLightSettings(event)">✕</button>
+      <button class="btn light-close" id="light-sheet-close" type="button" aria-label="Close Light Settings" onclick="closeLightSettings(event)"><i class="ico" data-ico="close" data-size="14" aria-hidden="true"></i></button>
     </div>
   </header>
 
@@ -2958,17 +3108,17 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
   <div class="render-modal-window" role="dialog" aria-modal="true" aria-labelledby="workspace-settings-title">
     <header class="render-modal-head">
       <div style="display:flex;align-items:center;gap:10px;">
-        <span style="font-size:18px;">⚙️</span>
+        <span style="font-size:18px;"><i class="ico" data-ico="gear" data-size="15" aria-hidden="true"></i></span>
         <div style="min-width:0;">
           <strong id="workspace-settings-title" style="font-size:15px;color:#f8fafc;display:block;">Viewport Settings</strong>
           <div style="font-size:11px;color:#94a3b8;">Performance, camera and display options for the 3D workspace</div>
         </div>
       </div>
-      <button class="export-modal-close" type="button" onclick="closeWorkspaceSettings()" aria-label="Close viewport settings">✕</button>
+      <button class="export-modal-close" type="button" onclick="closeWorkspaceSettings()" aria-label="Close viewport settings"><i class="ico" data-ico="close" data-size="14" aria-hidden="true"></i></button>
     </header>
     <div class="diagnostics-body" style="padding:14px;display:flex;flex-direction:column;gap:14px;overflow-y:auto;flex:1;min-height:0;">
       <div class="settings-section">
-        <div class="settings-section-title"><span>📊</span> Performance</div>
+        <div class="settings-section-title"><i class="ico" data-ico="activity" data-size="15" aria-hidden="true"></i> Performance</div>
         <div class="ws-perf-row">
           <div class="ws-stat"><span id="ws-perf-fps">--</span><small>FPS</small></div>
           <div class="ws-stat"><span id="ws-perf-raf">--</span><small>Display</small></div>
@@ -2996,7 +3146,7 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
         </div>
       </div>
       <div class="settings-section">
-        <div class="settings-section-title"><span>🧊</span> Viewport</div>
+        <div class="settings-section-title"><i class="ico" data-ico="cube" data-size="15" aria-hidden="true"></i> Viewport</div>
         <div class="setting-item">
           <div class="setting-label"><span>Floor Grid</span><small>Coordinate grid on the ground plane</small></div>
           <label class="setting-toggle"><input type="checkbox" id="ws-grid"><span class="setting-toggle-slider"></span></label>
@@ -3019,7 +3169,7 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
         </div>
       </div>
       <div class="settings-section">
-        <div class="settings-section-title"><span>🎛️</span> Camera &amp; Light</div>
+        <div class="settings-section-title"><i class="ico" data-ico="sliders" data-size="15" aria-hidden="true"></i> Camera &amp; Light</div>
         <div class="setting-item">
           <div class="setting-label"><span>Exposure</span><small>Viewport brightness</small></div>
           <div class="setting-range-wrap"><input type="range" id="ws-exposure" min="0.4" max="2.4" step="0.05" value="1.25"><span class="setting-range-val" id="ws-exposure-val">1.25</span></div>
@@ -3030,21 +3180,21 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
         </div>
       </div>
       <div class="settings-section">
-        <div class="settings-section-title"><span>🌅</span> Environment</div>
+        <div class="settings-section-title"><i class="ico" data-ico="sunrise" data-size="15" aria-hidden="true"></i> Environment</div>
         <div class="ws-hdri-row">
-          <button type="button" class="ws-hdri-opt" data-hdri="studio">☀️ Studio</button>
-          <button type="button" class="ws-hdri-opt" data-hdri="city">🏙️ City</button>
-          <button type="button" class="ws-hdri-opt" data-hdri="forest">🌲 Forest</button>
-          <button type="button" class="ws-hdri-opt" data-hdri="night">🌃 Night</button>
+          <button type="button" class="ws-hdri-opt" data-hdri="studio"><i class="ico" data-ico="sun" data-size="14" aria-hidden="true"></i> Studio</button>
+          <button type="button" class="ws-hdri-opt" data-hdri="city"><i class="ico" data-ico="city" data-size="14" aria-hidden="true"></i> City</button>
+          <button type="button" class="ws-hdri-opt" data-hdri="forest"><i class="ico" data-ico="tree" data-size="14" aria-hidden="true"></i> Forest</button>
+          <button type="button" class="ws-hdri-opt" data-hdri="night"><i class="ico" data-ico="moon" data-size="14" aria-hidden="true"></i> Night</button>
         </div>
         <div class="setting-item">
           <div class="setting-label"><span>Custom HDRI</span><small>Load a .hdr or .exr environment</small></div>
-          <button class="settings-action-btn" type="button" id="ws-hdr-import">📂 Import</button>
+          <button class="settings-action-btn" type="button" id="ws-hdr-import"><i class="ico" data-ico="folder" data-size="14" aria-hidden="true"></i> Import</button>
         </div>
         <input type="file" id="ws-hdr-file" accept=".hdr,.exr" style="display:none">
       </div>
       <div class="settings-section">
-        <div class="settings-section-title"><span>📱</span> App</div>
+        <div class="settings-section-title"><i class="ico" data-ico="phone" data-size="15" aria-hidden="true"></i> App</div>
         <div class="setting-item">
           <div class="setting-label"><span>Loaded build</span><small id="ws-build-stamp">Checking…</small></div>
           <button class="settings-action-btn" type="button" onclick="refreshAppCache()" title="Clear cached files and reload the latest build">⟳ Update</button>
@@ -3060,11 +3210,11 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
 <aside id="modifiers-sheet" aria-label="Modifiers Tool" style="display:none;">
   <header class="modifiers-sheet-head">
     <div class="modifiers-sheet-title">
-      <span>⚙️</span>
+      <i class="ico" data-ico="gear" data-size="15" aria-hidden="true"></i>
       <strong>Modifiers Tool</strong>
     </div>
     <div class="modifiers-header-actions">
-      <button class="btn modifiers-close" type="button" aria-label="Close Modifiers" onclick="closeModifiersModal(event)">✕</button>
+      <button class="btn modifiers-close" type="button" aria-label="Close Modifiers" onclick="closeModifiersModal(event)"><i class="ico" data-ico="close" data-size="14" aria-hidden="true"></i></button>
     </div>
   </header>
   <div id="modifiers-sheet-body">
@@ -3114,18 +3264,18 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
 <aside id="animation-sheet" aria-label="Animation Studio" style="display:none;">
   <header class="animation-sheet-head">
     <div class="animation-sheet-title">
-      <span>🎬</span>
+      <i class="ico" data-ico="film" data-size="15" aria-hidden="true"></i>
       <strong>Animation Studio</strong>
       <small>Being rebuilt</small>
     </div>
     <div class="animation-header-actions" style="display:flex;align-items:center;gap:6px;">
-      <button class="btn animation-close" type="button" aria-label="Close Animation Studio" onclick="closeAnimationModal(event)">✕</button>
+      <button class="btn animation-close" type="button" aria-label="Close Animation Studio" onclick="closeAnimationModal(event)"><i class="ico" data-ico="close" data-size="14" aria-hidden="true"></i></button>
     </div>
   </header>
   <div id="animation-sheet-body">
     <div class="anim-studio-wrap anim-studio-empty">
       <div class="anim-empty-state">
-        <span class="anim-empty-icon" aria-hidden="true">🎬</span>
+        <span class="anim-empty-icon" aria-hidden="true"><i class="ico" data-ico="film" data-size="15" aria-hidden="true"></i></span>
         <strong>Animation Studio is being rebuilt</strong>
         <p>The panel is empty on purpose. Keyframes, curves and the sheet are being built again from the beginning.</p>
       </div>
@@ -3140,13 +3290,13 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
   <div class="render-modal-window" role="dialog" aria-modal="true" aria-labelledby="render-studio-title">
     <header class="render-modal-head">
       <div style="display:flex;align-items:center;gap:10px;">
-        <span style="font-size:20px;">⚡</span>
+        <span style="font-size:20px;"><i class="ico" data-ico="bolt" data-size="15" aria-hidden="true"></i></span>
         <div>
           <strong id="render-studio-title" style="font-size:15px;color:#f8fafc;">Render Engine &amp; Video Exporter</strong>
           <div style="font-size:11px;color:#94a3b8;">Progressive path tracer (FE Cycles) · WebGL + GPU post-processing (FE Eevee) · Mobile 9:16 &amp; 16:9</div>
         </div>
       </div>
-      <button class="export-modal-close" type="button" onclick="closeRenderEngineModal()" aria-label="Close Render Engine">✕</button>
+      <button class="export-modal-close" type="button" onclick="closeRenderEngineModal()" aria-label="Close Render Engine"><i class="ico" data-ico="close" data-size="14" aria-hidden="true"></i></button>
     </header>
     <div class="render-modal-grid">
       <div class="render-preview-pane">
@@ -3157,7 +3307,10 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
           <canvas id="render-filament-canvas" width="450" height="800" hidden></canvas>
         </div>
         <div class="render-progress-track"><div id="render-progress-fill"></div></div>
-        <div id="render-progress-text" style="font-size:11px;color:#94a3b8;font-family:ui-monospace,monospace;">Ready to render</div>
+        <!-- The Filament mount reports its own progress and failures here, not
+             only into the `.empty` card the studio route has. `data-filament-status`
+             is the hook render-filament.js writes to. -->
+        <div id="render-progress-text" data-filament-status style="font-size:11px;color:#94a3b8;font-family:ui-monospace,monospace;">Ready to render</div>
       </div>
       <div class="render-controls-pane">
         <div class="render-group">
@@ -3165,19 +3318,25 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
           <div class="render-row">
             <label for="render-engine-select">Render Engine</label>
             <select class="anim-select" id="render-engine-select" onchange="FECppEngine.startStillRender()">
-              <option value="cycles_cpp">⚡ FE Cycles (Path Tracer)</option>
-              <option value="eevee_cpp">🚀 FE Eevee (WebGL + Post-FX)</option>
-              <option value="filament">🔆 Filament (Google PBR)</option>
+              <option value="cycles_cpp">FE Cycles (Path Tracer)</option>
+              <option value="eevee_cpp">FE Eevee (WebGL + Post-FX)</option>
+              <option value="filament">Filament (Google PBR)</option>
             </select>
-            <p id="render-filament-note" class="render-engine-note" hidden>Filament runs its own engine on its own canvas. The first render downloads ~3.5 MB once; it is not in the portable build.</p>
+            <!-- This note used to warn about a 3.5 MB download and say Filament
+                 was missing from the portable build. Neither is true any more:
+                 filament-bundle.js carries the runtime and the wasm, so there is
+                 nothing to download, and the bundle ships in the single-file
+                 build too. The yellow warning told the user to expect a failure
+                 that no longer exists. -->
+            <p id="render-filament-note" class="render-engine-note" hidden>Filament is built in - no download, and it works offline. It renders on its own canvas with its own PBR pipeline, so samples and bounces do not apply.</p>
           </div>
           <div class="render-row">
             <label for="render-aspect-select">Frame Aspect</label>
             <select class="anim-select" id="render-aspect-select" onchange="FECppEngine.startStillRender()">
-              <option value="9:16">📱 9:16 Vertical (Reels / TikTok / Shorts)</option>
-              <option value="16:9" selected>🎬 16:9 Widescreen (YouTube / Film)</option>
-              <option value="1:1">🟦 1:1 Square (Social Post)</option>
-              <option value="21:9">🎞 21:9 Anamorphic Cinema</option>
+              <option value="9:16">9:16 Vertical (Reels / TikTok / Shorts)</option>
+              <option value="16:9" selected>16:9 Widescreen (YouTube / Film)</option>
+              <option value="1:1">1:1 Square (Social Post)</option>
+              <option value="21:9">21:9 Anamorphic Cinema</option>
             </select>
           </div>
           <div class="render-row">
@@ -3239,11 +3398,11 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
           <div class="render-row">
             <label for="render-env-select">Sky / HDRI</label>
             <select class="anim-select" id="render-env-select" onchange="FECppEngine.startStillRender()">
-              <option value="0" selected>☀️ Studio Softbox</option>
-              <option value="1">🏙️ Urban Daylight</option>
-              <option value="2">🌲 Forest Canopy</option>
-              <option value="4">🌅 Golden Sunset</option>
-              <option value="3">🌃 Midnight Moon</option>
+              <option value="0" selected>Studio Softbox</option>
+              <option value="1">Urban Daylight</option>
+              <option value="2">Forest Canopy</option>
+              <option value="4">Golden Sunset</option>
+              <option value="3">Midnight Moon</option>
             </select>
           </div>
           <label style="display:flex;align-items:center;gap:8px;font-size:11px;color:#cbd5e1;cursor:pointer;">
@@ -3294,10 +3453,10 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
       </div>
     </div>
     <footer class="render-actions-bar">
-      <button class="export-action-btn" type="button" onclick="FECppEngine.renderFrameToPreview()">⚡ Render Frame</button>
-      <button class="export-action-btn" type="button" style="background:#16a34a;border-color:#22c55e;" onclick="FECppEngine.downloadRenderedStill()">🖼 Save Image</button>
-      <button class="export-action-btn" type="button" style="background:#7c3aed;border-color:#a855f7;" onclick="FECppEngine.renderAnimationSequenceVideo()">🎬 Render Video</button>
-      <button class="btn btn-secondary" type="button" onclick="FECppEngine.stopActiveRender()">⏹ Stop</button>
+      <button class="export-action-btn" type="button" onclick="FECppEngine.renderFrameToPreview()"><i class="ico" data-ico="bolt" data-size="14" aria-hidden="true"></i> Render Frame</button>
+      <button class="export-action-btn" type="button" style="background:#16a34a;border-color:#22c55e;" onclick="FECppEngine.downloadRenderedStill()"><i class="ico" data-ico="image" data-size="14" aria-hidden="true"></i> Save Image</button>
+      <button class="export-action-btn" type="button" style="background:#7c3aed;border-color:#a855f7;" onclick="FECppEngine.renderAnimationSequenceVideo()"><i class="ico" data-ico="film" data-size="14" aria-hidden="true"></i> Render Video</button>
+      <button class="btn btn-secondary" type="button" onclick="FECppEngine.stopActiveRender()"><i class="ico" data-ico="stop" data-size="14" aria-hidden="true"></i> Stop</button>
       <button class="btn btn-secondary" type="button" style="margin-left:auto;" onclick="closeRenderEngineModal()">Close</button>
     </footer>
   </div>
@@ -3310,19 +3469,19 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
   <div class="export-modal-window" role="dialog" aria-modal="true" aria-labelledby="export-modal-title">
     <div class="export-modal-header">
       <div class="export-modal-title" id="export-modal-title">
-        <span class="export-icon">📤</span>
+        <span class="export-icon"><i class="ico" data-ico="upload" data-size="15" aria-hidden="true"></i></span>
         <div>
           <h3>Export 3D Project</h3>
           <p>Download project scene, meshes, terrain & materials</p>
         </div>
       </div>
-      <button class="export-modal-close" onclick="closeExportModal()" aria-label="Close Export Modal">✕</button>
+      <button class="export-modal-close" onclick="closeExportModal()" aria-label="Close Export Modal"><i class="ico" data-ico="close" data-size="14" aria-hidden="true"></i></button>
     </div>
 
     <div class="export-modal-body">
       <!-- Project files: .fe3d and .fe3a — either one carries the whole project -->
       <div class="export-card primary">
-        <div class="export-card-icon">🟢</div>
+        <div class="export-card-icon"><i class="ico" data-ico="dot" data-size="15" aria-hidden="true"></i></div>
         <div class="export-card-content">
           <div class="export-card-header">
             <strong>Project (.fe3d)</strong>
@@ -3334,7 +3493,7 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
       </div>
 
       <div class="export-card">
-        <div class="export-card-icon">🟩</div>
+        <div class="export-card-icon"><i class="ico" data-ico="dot" data-size="15" aria-hidden="true"></i></div>
         <div class="export-card-content">
           <div class="export-card-header">
             <strong>Project (.fe3a)</strong>
@@ -3346,7 +3505,7 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
       </div>
 
       <div class="export-card">
-        <div class="export-card-icon">📂</div>
+        <div class="export-card-icon"><i class="ico" data-ico="folder" data-size="15" aria-hidden="true"></i></div>
         <div class="export-card-content">
           <div class="export-card-header">
             <strong>Open project (.fe3d, .fe3a)</strong>
@@ -3360,7 +3519,7 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
 
       <!-- Option 2: GLTF / GLB Real-time 3D -->
       <div class="export-card">
-        <div class="export-card-icon">🌐</div>
+        <div class="export-card-icon"><i class="ico" data-ico="globe" data-size="15" aria-hidden="true"></i></div>
         <div class="export-card-content">
           <div class="export-card-header">
             <strong>GLTF / GLB (.glb, .gltf)</strong>
@@ -3376,7 +3535,7 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
 
       <!-- Option 3: Wavefront .obj -->
       <div class="export-card">
-        <div class="export-card-icon">📦</div>
+        <div class="export-card-icon"><i class="ico" data-ico="box" data-size="15" aria-hidden="true"></i></div>
         <div class="export-card-content">
           <div class="export-card-header">
             <strong>Wavefront (.obj)</strong>
@@ -3389,7 +3548,7 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
 
       <!-- Option 4: Filmbox .fbx -->
       <div class="export-card">
-        <div class="export-card-icon">🎬</div>
+        <div class="export-card-icon"><i class="ico" data-ico="film" data-size="15" aria-hidden="true"></i></div>
         <div class="export-card-content">
           <div class="export-card-header">
             <strong>Filmbox (.fbx)</strong>
@@ -3412,27 +3571,27 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
 <template id="tpl-studio">
   <section class="screen studio">
     <header class="top-bar">
-      <button class="btn" data-act="home" aria-label="Home">⌂</button>
+      <button class="btn" data-act="home" aria-label="Home"><i class="ico" data-ico="home" data-size="15" aria-hidden="true"></i></button>
       <span class="title"></span>
       <button class="btn" data-act="undo" aria-label="Undo">↶</button>
       <button class="btn" data-act="redo" aria-label="Redo">↷</button>
-      <button class="btn" onclick="saveProjectNow()" title="Save Project locally on this device">💾 Save</button>
+      <button class="btn" onclick="saveProjectNow()" title="Save Project locally on this device"><i class="ico" data-ico="save" data-size="14" aria-hidden="true"></i> Save</button>
       <select class="mode" aria-label="Mode"></select>
 
       <!-- Viewport Shading Dropdown -->
       <select class="shading-select" aria-label="Viewport Shading">
-        <option value="solid">🧊 Solid</option>
-        <option value="wireframe">🔳 Wireframe</option>
-        <option value="material">🎨 Material Preview</option>
-        <option value="rendered">🎬 Rendered</option>
+        <option value="solid">Solid</option>
+        <option value="wireframe">Wireframe</option>
+        <option value="material">Material Preview</option>
+        <option value="rendered">Rendered</option>
       </select>
 
       <!-- Viewport Settings -->
-      <button class="btn hdri-toggle-btn" type="button" onclick="openWorkspaceSettings()" title="Viewport settings" aria-label="Viewport settings">⚙️</button>
+      <button class="btn hdri-toggle-btn" type="button" onclick="openWorkspaceSettings()" title="Viewport settings" aria-label="Viewport settings"><i class="ico" data-ico="gear" data-size="15" aria-hidden="true"></i></button>
 
-      <button class="btn btn-export" type="button" onclick="openRenderEngineModal()" style="background:linear-gradient(135deg,#4f46e5,#7c3aed);border-color:#818cf8;" title="Open the render engine &amp; video exporter">Render ⚡</button>
-      <button class="btn btn-export" data-act="export" onclick="openExportModal()" title="Export 3D Project & Assets">Export 📤</button>
-      <button class="btn btn-export" data-act="import" onclick="openImportDialog()" style="background:linear-gradient(135deg,#0f766e,#0d9488);border-color:#2dd4bf;" title="Import a model into the workspace - glTF/GLB/OBJ/FBX plus 40+ formats through assimp">Import 📥</button>
+      <button class="btn btn-export" type="button" onclick="openRenderEngineModal()" style="background:linear-gradient(135deg,#4f46e5,#7c3aed);border-color:#818cf8;" title="Open the render engine &amp; video exporter"><i class="ico" data-ico="bolt" data-size="14" aria-hidden="true"></i> Render</button>
+      <button class="btn btn-export" data-act="export" onclick="openExportModal()" title="Export 3D Project & Assets"><i class="ico" data-ico="upload" data-size="14" aria-hidden="true"></i> Export</button>
+      <button class="btn btn-export" data-act="import" onclick="openImportDialog()" style="background:linear-gradient(135deg,#0f766e,#0d9488);border-color:#2dd4bf;" title="Import a model into the workspace - glTF/GLB/OBJ/FBX plus 40+ formats through assimp"><i class="ico" data-ico="download" data-size="15" aria-hidden="true"></i> Import</button>
       <input type="file" id="fe-model-file" multiple style="display:none" onchange="handleModelFileInput(this)">
 
     </header>
@@ -3447,10 +3606,10 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
           <canvas id="nav-gizmo-canvas" width="196" height="196" style="width:98px; height:98px; display:block; cursor:grab; filter:drop-shadow(0 6px 14px rgba(0,0,0,0.7));"></canvas>
         </div>
         <div id="nav-gizmo-tools" style="display:flex; flex-direction:column; gap:5px;">
-          <button id="gizmo-btn-zoom" class="nav-gizmo-btn" title="Zoom the View (Click or Drag up/down)">🔍</button>
-          <button id="gizmo-btn-pan" class="nav-gizmo-btn" title="Pan the View (Click or Drag)">✋</button>
-          <button id="gizmo-btn-cam" class="nav-gizmo-btn" title="Toggle Camera View">📷</button>
-          <button id="gizmo-btn-ortho" class="nav-gizmo-btn" title="Toggle Perspective / Orthographic View">🔲</button>
+          <button id="gizmo-btn-zoom" class="nav-gizmo-btn" title="Zoom the View (Click or Drag up/down)"><i class="ico" data-ico="search" data-size="14" aria-hidden="true"></i></button>
+          <button id="gizmo-btn-pan" class="nav-gizmo-btn" title="Pan the View (Click or Drag)"><i class="ico" data-ico="pin" data-size="15" aria-hidden="true"></i></button>
+          <button id="gizmo-btn-cam" class="nav-gizmo-btn" title="Toggle Camera View"><i class="ico" data-ico="camera" data-size="15" aria-hidden="true"></i></button>
+          <button id="gizmo-btn-ortho" class="nav-gizmo-btn" title="Toggle Perspective / Orthographic View"><i class="ico" data-ico="square" data-size="15" aria-hidden="true"></i></button>
         </div>
       </div>
 
@@ -3458,7 +3617,7 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
       <div id="camera-view-container">
         <div class="cam-frame-box" id="cam-frame-box">
           <div class="cam-frame-tag" id="cam-frame-tag">
-            <span id="cam-tag-name">📷 Camera 1</span>
+            <span id="cam-tag-name"><i class="ico" data-ico="camera" data-size="15" aria-hidden="true"></i> Camera 1</span>
             <span id="cam-tag-info">39.6° | 50mm | 16:9</span>
           </div>
           <div class="cam-frame-inner">
@@ -3482,9 +3641,9 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
         <!-- Move Panel -->
         <div class="floating-panel" id="panel-move" style="display:none;">
           <div class="panel-header">
-            <span>✋ Move Axis Tool</span>
+            <span><i class="ico" data-ico="pin" data-size="15" aria-hidden="true"></i> Move Axis Tool</span>
             <button class="panel-axis-chip" type="button" id="move-axis-chip" hidden onclick="releaseAxisRestriction('move')" title="The gizmo is locked to this axis. Tap to unlock it."></button>
-            <button class="panel-close" onclick="closeFloatingPanel('move')">✕</button>
+            <button class="panel-close" onclick="closeFloatingPanel('move')"><i class="ico" data-ico="close" data-size="14" aria-hidden="true"></i></button>
           </div>
           <div class="panel-body">
             <div class="panel-field">
@@ -3509,9 +3668,9 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
         <!-- Rotate Panel -->
         <div class="floating-panel" id="panel-rotate" style="display:none;">
           <div class="panel-header">
-            <span>🔄 Rotate Axis Tool</span>
+            <span><i class="ico" data-ico="refresh" data-size="15" aria-hidden="true"></i> Rotate Axis Tool</span>
             <button class="panel-axis-chip" type="button" id="rotate-axis-chip" hidden onclick="releaseAxisRestriction('rotate')" title="The gizmo is locked to this axis. Tap to unlock it."></button>
-            <button class="panel-close" onclick="closeFloatingPanel('rotate')">✕</button>
+            <button class="panel-close" onclick="closeFloatingPanel('rotate')"><i class="ico" data-ico="close" data-size="14" aria-hidden="true"></i></button>
           </div>
           <div class="panel-body">
             <div class="panel-field">
@@ -3536,9 +3695,9 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
         <!-- Scale Panel -->
         <div class="floating-panel" id="panel-scale" style="display:none;">
           <div class="panel-header">
-            <span>🔍 Scale Tool</span>
+            <span><i class="ico" data-ico="search" data-size="15" aria-hidden="true"></i> Scale Tool</span>
             <button class="panel-axis-chip" type="button" id="scale-axis-chip" hidden onclick="releaseAxisRestriction('scale')" title="The gizmo is locked to this axis. Tap to unlock it."></button>
-            <button class="panel-close" onclick="closeFloatingPanel('scale')">✕</button>
+            <button class="panel-close" onclick="closeFloatingPanel('scale')"><i class="ico" data-ico="close" data-size="14" aria-hidden="true"></i></button>
           </div>
           <div class="panel-body">
             <div id="scale-panel-notice" class="panel-notice" style="display:none;">Scale is not applicable for Camera and Light.</div>
@@ -3571,16 +3730,16 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
         <!-- Transform Panel (Unified) -->
         <div class="floating-panel" id="panel-transform" style="display:none;">
           <div class="panel-header">
-            <span>🎯 Unified Transform Gizmo</span>
-            <button class="panel-close" onclick="closeFloatingPanel('transform')">✕</button>
+            <span><i class="ico" data-ico="target" data-size="15" aria-hidden="true"></i> Unified Transform Gizmo</span>
+            <button class="panel-close" onclick="closeFloatingPanel('transform')"><i class="ico" data-ico="close" data-size="14" aria-hidden="true"></i></button>
           </div>
           <div class="panel-body">
             <div class="panel-field">
               <label>Gizmo Active Mode</label>
               <select id="trans-gizmo-mode" onchange="updateTransformGizmoMode(this.value)">
-                <option value="translate">✋ Move Mode</option>
-                <option value="rotate">🔄 Rotate Mode</option>
-                <option value="scale">🔍 Scale Mode</option>
+                <option value="translate">Move Mode</option>
+                <option value="rotate">Rotate Mode</option>
+                <option value="scale">Scale Mode</option>
               </select>
             </div>
             <div class="panel-field">
@@ -3616,8 +3775,8 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
         <!-- Annotation Panel -->
         <div class="floating-panel" id="panel-annotation" style="display:none;">
           <div class="panel-header">
-            <span>✏️ 3D Annotation Tool</span>
-            <button class="panel-close" onclick="closeFloatingPanel('annotation')">✕</button>
+            <span><i class="ico" data-ico="pen" data-size="15" aria-hidden="true"></i> 3D Annotation Tool</span>
+            <button class="panel-close" onclick="closeFloatingPanel('annotation')"><i class="ico" data-ico="close" data-size="14" aria-hidden="true"></i></button>
           </div>
           <div class="panel-body">
             <div class="panel-field" style="color:#94a3b8;font-size:11px;line-height:1.4;">Draw on visible 3D surfaces or the ground plane. Strokes are world-space lines inside the viewport, not screen-space marks.</div>
@@ -3631,8 +3790,8 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
         <!-- Measure Panel -->
         <div class="floating-panel" id="panel-measure" style="display:none;">
           <div class="panel-header">
-            <span>📏 3D Dimension & Measure</span>
-            <button class="panel-close" onclick="closeFloatingPanel('measure')">✕</button>
+            <span><i class="ico" data-ico="ruler" data-size="15" aria-hidden="true"></i> 3D Dimension &amp; Measure</span>
+            <button class="panel-close" onclick="closeFloatingPanel('measure')"><i class="ico" data-ico="close" data-size="14" aria-hidden="true"></i></button>
           </div>
           <div class="panel-body">
             <div class="measure-row"><span>Active Object:</span><strong id="meas-active-name" style="color:#818cf8;">Cube</strong></div>
@@ -3651,8 +3810,8 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
         <!-- 3D Cursor Location Panel -->
         <div class="floating-panel" id="panel-cursor3d" style="display:none;">
           <div class="panel-header">
-            <span>🎯 3D Cursor Location</span>
-            <button class="panel-close" onclick="closeFloatingPanel('cursor3d')">✕</button>
+            <span><i class="ico" data-ico="target" data-size="15" aria-hidden="true"></i> 3D Cursor Location</span>
+            <button class="panel-close" onclick="closeFloatingPanel('cursor3d')"><i class="ico" data-ico="close" data-size="14" aria-hidden="true"></i></button>
           </div>
           <div class="panel-body">
             <p style="font-size:11px;color:#94a3b8;">Newly added 3D elements spawn at this location.</p>
@@ -3669,10 +3828,10 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
 
       <!-- Pro Mobile Touch Quick Action Pill -->
       <div id="mobile-quick-hud" aria-label="Mobile Quick Controls">
-        <button class="mob-hud-btn" type="button" onclick="focusActiveObjectInViewport()" title="Focus Selected Object (or Double-Tap Mesh)">🎯</button>
+        <button class="mob-hud-btn" type="button" onclick="focusActiveObjectInViewport()" title="Focus Selected Object (or Double-Tap Mesh)"><i class="ico" data-ico="target" data-size="15" aria-hidden="true"></i></button>
         <button class="mob-hud-btn" type="button" onclick="FECppEngine.insertKeyframeForActive('locrotscale')" title="Insert keyframe at the current frame"><i class="ico" data-ico="keyframe" data-size="14"></i> Key</button>
-        <button class="mob-hud-btn" type="button" onclick="openRenderEngineModal()" title="Open the render engine &amp; video exporter">⚡</button>
-        <button class="mob-hud-btn" type="button" onclick="toggleMobileFullscreen()" title="Full-Screen Mobile Studio">⛶</button>
+        <button class="mob-hud-btn" type="button" onclick="openRenderEngineModal()" title="Open the render engine &amp; video exporter"><i class="ico" data-ico="bolt" data-size="14" aria-hidden="true"></i></button>
+        <button class="mob-hud-btn" type="button" onclick="toggleMobileFullscreen()" title="Full-Screen Mobile Studio"><i class="ico" data-ico="grid" data-size="15" aria-hidden="true"></i></button>
       </div>
     </div>
 
@@ -3774,6 +3933,11 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
         <button class="tool edit-done" type="button" id="edit-done"><i class="ico" data-ico="check"></i><span>Done</span></button>
         <button class="panel-close" type="button" id="edit-sheet-close" aria-label="Hide edit tools"><i class="ico" data-ico="close"></i></button>
       </nav>
+      <!-- The sheet does not scroll as a whole: the handle and the category row
+           are fixed, and everything from the mode row down takes the scroll.
+           Otherwise the grip and the pinned head both stick at top:0 and slide
+           over one another as the panel scrolls. -->
+      <div id="edit-sheet-body">
       <!-- What a tap, a box or a circle is allowed to take. It sits directly
            above the Select tools because it applies to all of them, and it is
            the only selector: with Vertices on, a box dragged across the whole
@@ -3800,6 +3964,20 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
         </select>
         <button class="tool" type="button" id="edit-prop"><i class="ico" data-ico="gauge"></i><span>Proportional</span></button>
       </div>
+      <!-- Pivot and the edge-display angle are kernel features that had no
+           control here: rotation and scale turn about a point, and the angle
+           decides which near-coplanar edges are drawn at all. Both were
+           reachable only from a script before this row existed. -->
+      <div class="edit-sheet-row" id="edit-pivot-row" role="group" aria-label="What transforms turn about">
+        <label for="edit-pivot">Pivot</label>
+        <select id="edit-pivot" aria-label="Pivot point">
+          <option value="0" selected>Median</option>
+          <option value="1">3D Cursor</option>
+        </select>
+        <label for="edit-display-angle">Edges ≥</label>
+        <input type="range" id="edit-display-angle" min="0" max="180" step="1" value="34" aria-label="Edge display angle" />
+        <output id="edit-display-angle-out">34°</output>
+      </div>
       <div class="edit-sheet-row edit-sheet-stack" id="edit-prop-row" hidden>
         <select id="edit-prop-falloff" aria-label="Falloff">
           <option value="0">Constant</option>
@@ -3820,6 +3998,7 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
         <button class="tool" type="button" id="edit-exact-apply"><i class="ico" data-ico="check"></i><span>Apply</span></button>
       </div>
       <p class="edit-hint" id="edit-hint"></p>
+      </div>
     </div>
 
     <nav class="toolbar" id="bottom-toolbar"></nav>
@@ -3867,7 +4046,7 @@ button .ico-wrap, .tag .ico-wrap{pointer-events:none}
 /* =========================================================
    1. CONFIG: studios
    ========================================================= */
-const BACK=['@core','🧊','Return to Workspace'];
+const BACK=['@core','cube','Return to Workspace'];
 const STUDIOS={
   core:{title:'3D Workspace',icon:'🧊',accent:'#6366f1',desc:'Objects, scene and animation',
     /* Two modes only. Sculpt, vertex paint, weight paint and texture paint were
@@ -3982,7 +4161,15 @@ HOME_WORKSPACES.forEach((item)=>{
   $('.layer-bar',el).id='layers-'+id; $('.toolbar',el).id='toolbar-'+id;
 
   $('.empty',vp).innerHTML=`<b>${s.title} engine not connected</b>Mount point: #canvas-${id}`;
-  $('.toolbar',el).innerHTML=s.tools.map(([k,i,l])=>`<button class="tool" id="tool-${id}-${k.replace('@','go-')}" data-tool="${k}">${i} ${l}</button>`).join('');
+  /* The icon is a placeholder, not a glyph. These rows still carry emoji in the
+     table above, and the button used to drop them into the markup as text -
+     inside a <template>, where the hydration pass could not reach them (a
+     template's content is a detached fragment, not part of the document tree).
+     So the studio toolbar was the one surface that stayed emoji. Naming the
+     icon here and letting FEIcons fill it means the same path as every other
+     button. `iconName` resolves an emoji to its icon name; an unknown one falls
+     back to the sparkle the rest of the app uses. */
+  $('.toolbar',el).innerHTML=s.tools.map(([k,i,l])=>`<button class="tool" id="tool-${id}-${k.replace('@','go-')}" data-tool="${k}"><i class="ico" data-ico="${iconName(i)}" data-size="17"></i><span>${l}</span></button>`).join('');
 
   /* A second engine is not a second copy of our editor. Undo, export, import
      and the shading menu all write to the workspace scene through code paths
@@ -4046,6 +4233,13 @@ HOME_WORKSPACES.forEach((item)=>{
       $$('.hdri-menu').forEach(m => m.classList.remove('open'));
     }
   });
+  /* Everything in this screen came out of a <template>, and a template's
+     content is a detached fragment - so the document-wide hydration pass never
+     saw it, and the toolbar and the panels inside kept their glyphs. The
+     starter markup is hydrated at the source now (FEIcons.hydrateTemplates),
+     and this second pass covers the placeholders the code above writes into
+     the clone itself. */
+  window.FEIcons?.hydrate?.(el);
   app.append(el);
 });
 
@@ -4139,6 +4333,8 @@ function saveCurrentProjectAsRecent() {
     id: 'proj_' + sid,
     studio: sid,
     title: studioInfo.title + ' Project',
+    /* Stored as the icon NAME, not the glyph: a project reopened after the
+       icon set changes should still resolve, and a glyph cannot. */
     icon: studioInfo.icon || '🧊',
     accent: studioInfo.accent || '#6366f1',
     lastModified: timeStr,
@@ -4181,7 +4377,7 @@ function renderRecentProjectsList() {
   container.innerHTML = recents.map(p => `
     <div class="recent-project-card" style="--c:${p.accent || '#6366f1'}">
       <div class="recent-card-left">
-        <i class="recent-icon">${p.icon || '🧊'}</i>
+        <i class="ico recent-icon" data-ico="${iconName(p.icon || '🧊')}" data-size="16" aria-hidden="true"></i>
         <div class="recent-info">
           <strong>${p.title}</strong>
           <small>Edited: ${p.lastModified} • ${p.objectCount} element${p.objectCount > 1 ? 's' : ''}</small>
@@ -4189,7 +4385,7 @@ function renderRecentProjectsList() {
       </div>
       <div class="recent-card-actions">
         <button class="btn btn-primary" onclick="FE.open('${p.studio}')" style="padding:6px 12px;font-weight:600;">Resume</button>
-        <button class="btn-icon-del" onclick="deleteRecentProject('${p.id}')" title="Remove from Recents">🗑️</button>
+        <button class="btn-icon-del" onclick="deleteRecentProject('${p.id}')" title="Remove from Recents"><i class="ico" data-ico="trash" data-size="15" aria-hidden="true"></i></button>
       </div>
     </div>
   `).join('');
@@ -7207,7 +7403,15 @@ function getAnnotationGroup(eng) {
 }
 
 function pick3DAnnotationPoint(event) {
-  const eng = FE.engines?.core, rendererCanvas = eng?.renderer?.domElement;
+  /* The core engine exposes its renderer as `r` (see the object at the end of
+     the mount); there is no `renderer` key. Reading the wrong name returned
+     undefined, the function returned null on its second line, and the whole
+     Annotate tool was dead: the button toggled, the pointer events were bound,
+     and every stroke was discarded before it could start. `r.renderer` and
+     `domElement` are both checked so this cannot come back as a silent null. */
+  const eng = FE.engines?.core;
+  const renderer = eng?.r || eng?.renderer;
+  const rendererCanvas = renderer?.domElement;
   if (!eng?.sc || !rendererCanvas) return null;
   const rect = rendererCanvas.getBoundingClientRect();
   if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) return null;
@@ -7334,8 +7538,10 @@ window.addEventListener('DOMContentLoaded', () => {
   /* Some panels are a strip of tools rather than a workspace: dragged open they
      stop at a hard ceiling and leave the model on screen, which is what the
      panel at the bottom of Edit Mode has to do. Kept in step with the sheet's
-     own max-height in the stylesheet. */
-  const SHEET_CEILING = { 'edit-sheet': 0.34 };
+     own max-height in the stylesheet - it was 0.34 when the sheet was allowed
+     280px, and the handle then had almost no travel, which read as a panel that
+     would not resize at all. */
+  const SHEET_CEILING = { 'edit-sheet': 0.62 };
   /* The transform cards only need enough travel to lift their rows off the
      model, so they are given a fixed headroom rather than a share of the
      screen: "a little higher", not a full-screen sheet. */
@@ -7378,12 +7584,24 @@ window.addEventListener('DOMContentLoaded', () => {
 
   /* How tall this sheet is allowed to get. A capped sheet still has to open
      wider than it rests, or the handle would do nothing at all. */
+  /* A capped sheet is measured at its cap, not at the height its contents want,
+     so `natural` and the ceiling are nearly the same number and the handle has
+     almost nowhere to go - which is what "the panel will not resize" means. The
+     ceiling therefore always adds real travel on top of whatever was measured. */
   function ceilingFor(sheet, natural) {
     const headroom = SHEET_HEADROOM[sheet.id];
     if (headroom) return Math.min(tallHeight(), natural + headroom);
     const cap = SHEET_CEILING[sheet.id];
     if (!cap) return Math.max(tallHeight(), natural + 80);
-    return Math.max(Math.round(viewHeight() * cap), natural);
+    return Math.max(Math.round(viewHeight() * cap), natural + 90);
+  }
+
+  /* How far down the handle may pull a sheet. Without a floor the panel could
+     only ever be made taller, because the drag clamped at its resting height -
+     the handle moved, the panel did not follow. */
+  function floorFor(sheet, natural) {
+    if (!SHEET_CEILING[sheet.id]) return natural;
+    return Math.max(96, Math.min(natural, Math.round(natural * 0.45)));
   }
 
   function paint(sheet, height) {
@@ -7426,7 +7644,8 @@ window.addEventListener('DOMContentLoaded', () => {
     const dy = event.clientY - drag.startY;
     drag.moved = Math.max(drag.moved, Math.abs(dy));
     const ceiling = ceilingFor(drag.sheet, drag.natural);
-    drag.height = Math.min(ceiling, Math.max(drag.natural, drag.startHeight - dy));
+    const floor = floorFor(drag.sheet, drag.natural);
+    drag.height = Math.min(ceiling, Math.max(floor, drag.startHeight - dy));
     paint(drag.sheet, Math.round(drag.height));
     event.preventDefault();
   }, { passive: false });
@@ -7438,8 +7657,12 @@ window.addEventListener('DOMContentLoaded', () => {
     drag = null;
     sheet.classList.remove('sheet-dragging');
     const ceiling = ceilingFor(sheet, natural);
+    const floor = floorFor(sheet, natural);
     const expanded = moved < 6 ? !sheet.classList.contains('sheet-expanded') : height > (natural + ceiling) / 2;
-    settle(sheet, expanded ? ceiling : natural, expanded);
+    /* Dragged below its resting height and left there: stay there, so the panel
+       can be got out of the way over a model without being closed. */
+    const target = expanded ? ceiling : (moved >= 6 && height < natural ? Math.max(floor, height) : natural);
+    settle(sheet, target, expanded);
   }
 
   document.addEventListener('pointerup', release);
@@ -8491,6 +8714,12 @@ FE.register('core',{
     let sceneCamera=new THREE.PerspectiveCamera(39.6,w/h,.1,1000);
     let sceneCameraTarget=new THREE.Vector3(0,0,0);
     sceneCamera.position.set(-4.5, 3.5, 4.5);
+    /* YXZ, the order a camera wants: yaw around the world's up axis, then pitch
+       inside it, then roll. Pan and Tilt do not write these angles - they orbit
+       the camera, because OrbitControls re-aims it with lookAt every frame and
+       lookAt rewrites the whole rotation. The order still matters for anyone
+       who does look at the euler, and it keeps roll as a clean rotation.z. */
+    sceneCamera.rotation.order = 'YXZ';
 
     const r=new THREE.WebGLRenderer({canvas,antialias:true,powerPreference:'high-performance'});
     canvas.style.touchAction = 'none';
@@ -8550,6 +8779,13 @@ FE.register('core',{
     oc.rotateSpeed = GLOBAL_SETTINGS.sensitivity||1.0;
     oc.enableTouch = true;
     oc.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
+    /* OrbitControls fires start/end around a gesture but does not keep a flag,
+       and the performance governor needs one: a finger orbiting the model costs
+       frame time the resting scene does not, and reading those frames as "the
+       device is slow" is what made the resolution step down mid-drag. */
+    let orbitDragging = false;
+    oc.addEventListener('start', () => { orbitDragging = true; });
+    oc.addEventListener('end', () => { orbitDragging = false; });
     
     window.renderer = r;
     window.camera = viewportCamera;
@@ -8755,6 +8991,10 @@ FE.register('core',{
     const replaceSceneCamera = (nextCamera) => {
       const wasActive = oc?.object === sceneCamera;
       const activeTarget = wasActive ? oc.target.clone() : sceneCameraTarget.clone();
+      /* Every camera that becomes the scene camera has to keep the YXZ order,
+         or the Pan and Tilt sliders start banking the view again the moment a
+         project is loaded or the camera is swapped. */
+      if (nextCamera && nextCamera.rotation) nextCamera.rotation.order = 'YXZ';
       sceneCamera = nextCamera;
       this.sceneCamera = nextCamera;
       sceneCameraTarget.copy(activeTarget);
@@ -8778,6 +9018,12 @@ FE.register('core',{
     };
 
     let isGizmoDragging = false;
+    /* These two are declared inside this closure, so a module outside it - the
+       performance governor in fe-cpp-engine.js - cannot see them however it
+       writes the expression. Publishing them is what lets the governor tell a
+       drag frame from a resting frame; without it the check silently reads
+       undefined and the resolution steps down mid-gesture. */
+    window.FEInputBusy = () => !!(isGizmoDragging || isTransformSliderInteracting || orbitDragging);
     const dragStartPos = new THREE.Vector3();
     const dragStartRot = new THREE.Euler();
     const dragStartScale = new THREE.Vector3(1, 1, 1);
@@ -9007,7 +9253,7 @@ FE.register('core',{
     });
 
     Object.assign(this,{
-      sc,viewportCamera,sceneCamera,sceneCameraTarget,r,oc,transformControls,viewHelper,getActiveCamera:()=>isCameraView?sceneCamera:viewportCamera,getShadingMode:()=>currentShadingMode,activateOrbitCamera,replaceSceneCamera,replaceViewportCamera,viewportOrbitTarget:oc.target.clone(),cube,blenderCam,blenderCamLines:blenderCam.lines,blenderLight,light:blenderLight.light,shadowFloor,spotTarget,dirTarget,grid,cursor3d,d,fillLight,amb,cubeMat
+      sc,viewportCamera,sceneCamera,sceneCameraTarget,r,oc,transformControls,get orbitDragging(){return orbitDragging},viewHelper,getActiveCamera:()=>isCameraView?sceneCamera:viewportCamera,getShadingMode:()=>currentShadingMode,activateOrbitCamera,replaceSceneCamera,replaceViewportCamera,viewportOrbitTarget:oc.target.clone(),cube,blenderCam,blenderCamLines:blenderCam.lines,blenderLight,light:blenderLight.light,shadowFloor,spotTarget,dirTarget,grid,cursor3d,d,fillLight,amb,cubeMat
     });
 
     const cloneHistoryData=value=>{try{return structuredClone(value)}catch(error){try{return JSON.parse(JSON.stringify(value))}catch(error2){return value&&typeof value==='object'?{...value}:value}}};
@@ -9144,6 +9390,16 @@ FE.register('core',{
         this.oc.update();
       }
 
+      /* Re-apply the camera's roll after the orbit update, because update()
+         re-aims the camera and lookAt zeroes it. The roll lives on the camera's
+         own userData, next to zoom and sensorCrop, so every function that holds
+         a camera can read it without sharing a closure with the mount. */
+      const roll = Number(this.sceneCamera?.userData?.roll) || 0;
+      if (roll) {
+        this.sceneCamera.rotation.z = roll;
+        this.sceneCamera.updateMatrixWorld(true);
+      }
+
       // Dynamic continuous autofocus if enabled (cached: this runs every frame)
       if (this._afCheck === undefined) this._afCheck = document.getElementById('cam-autofocus');
       const afCheck = this._afCheck;
@@ -9241,6 +9497,13 @@ FE.register('core',{
           }
         }
         this.taa.setBlend(GLOBAL_SETTINGS.taaBlend || 0.12);
+        /* A drag is not a still frame. At the resting blend of 0.12 each frame
+           is 88% the previous one, so while the camera moves the picture trails
+           its own position by several frames - which is exactly what "the
+           quality drops when I manipulate" looks like. The pass is told here
+           when a gesture is in progress; it also cannot ask, because the flags
+           live in the viewport's closure. */
+        this.taa.setInteractive?.(typeof window.FEInputBusy === 'function' && window.FEInputBusy());
         if (this._taaCam !== activeCam) { this._taaCam = activeCam; this.taa.reset(); }
       }
       if (this._highRefreshApplied !== !!GLOBAL_SETTINGS.highRefresh) {
@@ -9251,7 +9514,9 @@ FE.register('core',{
         this._shadowTick = (this._shadowTick || 0) + 1;
         if (this._shadowTick % 2 === 0) this.r.shadowMap.needsUpdate = true;
       }
-      if (this.taa && this.taa.enabled && this.taa.ok) this.taa.render(this.sc, activeCam);
+      /* The pass draws depth of field as well as the temporal blend, so it is
+         chosen whenever it can run - not only when TAA itself is on. */
+      if (this.taa && this.taa.ok && (this.taa.enabled || this.taa.dofEnabled)) this.taa.render(this.sc, activeCam);
       else this.r.render(this.sc, activeCam);
 
       if (!isCameraView && this.viewHelper && GLOBAL_SETTINGS.gizmo !== false) {
@@ -9325,12 +9590,26 @@ function syncCameraSlidersFromScene() {
   if (posY && document.activeElement !== posY) { posY.value = c.position.y.toFixed(2); const o=out('out-pos-y'); if(o) o.textContent=c.position.y.toFixed(2); }
   if (posZ && document.activeElement !== posZ) { posZ.value = c.position.z.toFixed(2); const o=out('out-pos-z'); if(o) o.textContent=c.position.z.toFixed(2); }
 
+  /* Read back the orbit angles, not the euler. The euler is whatever lookAt
+     last produced, so showing it is why a slider used to report a number that
+     had nothing to do with where the camera was pointing after the next frame. */
   const rotX = document.getElementById('cam-rot-x');
   const rotY = document.getElementById('cam-rot-y');
   const rotZ = document.getElementById('cam-rot-z');
-  const degX = THREE.MathUtils.radToDeg(c.rotation.x).toFixed(1);
-  const degY = THREE.MathUtils.radToDeg(c.rotation.y).toFixed(1);
-  const degZ = THREE.MathUtils.radToDeg(c.rotation.z).toFixed(1);
+  /* The orbit angles are read from where the camera is, with the euler as the
+     fallback for a camera that has no target (a stub, or a perspective camera
+     used only for the preview). */
+  const orbit = typeof sceneCameraYawPitch === 'function'
+    ? sceneCameraYawPitch(eng)
+    : { yaw: c.rotation.y, pitch: c.rotation.x };
+  const degX = THREE.MathUtils.radToDeg(orbit.pitch).toFixed(1);
+  /* Pan 0 is the straight-on view, so the slider is the yaw expressed the way a
+     viewer thinks of it - and wrapped into -180..180, because atan2 returns
+     0..360 and the slider's range starts at -180. Without the wrap the value
+     reads 321 instead of -38 and the slider cannot show it. */
+  const panDeg = ((180 - THREE.MathUtils.radToDeg(orbit.yaw) + 180) % 360 + 360) % 360 - 180;
+  const degY = panDeg.toFixed(1);
+  const degZ = THREE.MathUtils.radToDeg(Number(c.userData?.roll) || 0).toFixed(1);
   if (rotX && document.activeElement !== rotX) { rotX.value = degX; const o=out('out-rot-x'); if(o) o.textContent=degX+'°'; }
   if (rotY && document.activeElement !== rotY) { rotY.value = degY; const o=out('out-rot-y'); if(o) o.textContent=degY+'°'; }
   if (rotZ && document.activeElement !== rotZ) { rotZ.value = degZ; const o=out('out-rot-z'); if(o) o.textContent=degZ+'°'; }
@@ -9377,6 +9656,51 @@ function getConfiguredCameraFocusTarget(eng, camera, out = null) {
     return point.addScaledVector(forward, focusDistance);
   }
   return eng.sceneCameraTarget ? copy(eng.sceneCameraTarget) : (out ? out.set(0, 0, 0) : new THREE.Vector3(0, 0, 0));
+}
+
+/* Pan and Tilt move the camera on a sphere around the point it is looking at.
+   They used to write rotation.y and rotation.x, and that cannot work here:
+   OrbitControls re-aims the camera at its target with lookAt on every frame, so
+   a rotation written by a slider is gone before the next one - the value snaps
+   back and the view jumps. Orbiting is the same model the controls already use
+   (position + target), so the result survives the update. */
+function orbitSceneCameraTo(eng, yawRad, pitchRad) {
+  const camera = eng && eng.sceneCamera;
+  if (!camera) return;
+  const target = eng.sceneCameraTarget?.isVector3 ? eng.sceneCameraTarget : new THREE.Vector3(0, 0, 0);
+  const radius = Math.max(0.01, camera.position.distanceTo(target));
+  const cosPitch = Math.cos(pitchRad);
+  camera.position.set(
+    target.x + radius * cosPitch * Math.sin(yawRad),
+    target.y + radius * Math.sin(pitchRad),
+    target.z + radius * cosPitch * Math.cos(yawRad)
+  );
+  camera.up.set(0, 1, 0);
+  camera.lookAt(target);
+  if (eng.oc && eng.oc.object === camera) {
+    eng.oc.target.copy(target);
+    eng.oc.update();
+  }
+  camera.updateMatrixWorld(true);
+  if (eng.blenderCam) {
+    eng.blenderCam.position.copy(camera.position);
+    eng.blenderCam.quaternion.copy(camera.quaternion);
+    eng.blenderCam.updateMatrixWorld(true);
+  }
+}
+
+/* The yaw and pitch the sliders show are read back from where the camera is,
+   so dragging the viewport and then touching a slider cannot disagree. */
+function sceneCameraYawPitch(eng) {
+  const camera = eng && eng.sceneCamera;
+  if (!camera) return { yaw: 0, pitch: 0 };
+  const target = eng.sceneCameraTarget?.isVector3 ? eng.sceneCameraTarget : new THREE.Vector3(0, 0, 0);
+  const off = camera.position.clone().sub(target);
+  const radius = Math.max(1e-6, off.length());
+  return {
+    yaw: Math.atan2(off.x, off.z),
+    pitch: Math.asin(Math.max(-1, Math.min(1, off.y / radius))),
+  };
 }
 
 function aimSceneCameraAtConfiguredFocus(camera, eng) {
@@ -9488,9 +9812,14 @@ function syncCameraPanelLabel() {
   const label = document.getElementById('camera-selected-label');
   if (!label || !eng?.sceneCamera) return;
   const c = eng.sceneCamera;
-  const lens = c.isOrthographicCamera ? 'Orthographic' : 'Perspective';
-  const name = eng.blenderCam?.name && eng.blenderCam.name !== 'Camera' ? eng.blenderCam.name : 'Camera 1 (Main)';
+  /* "Persp." rather than "Perspective": the header is a subtitle under a
+     "Camera" heading now, and on a 390 px phone the full word - together with
+     "Camera 1 (Main)" - is what used to run the row out of width. The title
+     attribute keeps the long form for a desktop hover. */
+  const lens = c.isOrthographicCamera ? 'Orthographic' : 'Persp.';
+  const name = eng.blenderCam?.name && eng.blenderCam.name !== 'Camera' ? eng.blenderCam.name : 'Camera 1';
   label.textContent = name + ' · ' + lens;
+  label.title = name + ' · ' + (c.isOrthographicCamera ? 'Orthographic' : 'Perspective');
 }
 
 function updateCameraFrame() {
@@ -9627,6 +9956,15 @@ function updateWhiteBalance() {
     gMult *= (1 - mag * 0.35);
   }
 
+  /* Alongside the light tint, grade the frame. Lighting alone cannot move the
+     background, an emissive material or the sky, so raising Kelvin used to
+     cool the objects and leave everything around them exactly as it was. The
+     mix is faded in from neutral so the first degree does not jump. */
+  if (eng.taa && typeof eng.taa.setGrade === 'function') {
+    const graded = Math.abs(rMult - 1) + Math.abs(gMult - 1) + Math.abs(bMult - 1) > 0.002;
+    eng.taa.setGrade(rMult, gMult, bMult, graded ? 0.65 : 0);
+  }
+
   if (eng.amb) eng.amb.color.setRGB(0.83 * rMult, 0.86 * gMult, 0.9 * bMult);
   if (eng.d) eng.d.color.setRGB(0.97 * rMult, 0.98 * gMult, 0.99 * bMult);
   if (eng.fillLight) eng.fillLight.color.setRGB(0.58 * rMult, 0.64 * gMult, 0.72 * bMult);
@@ -9653,8 +9991,11 @@ function updateDoFFilter() {
   if (!canvas) return;
   const eng = FE.engines.core;
 
+  /* One switch decides whether the effect exists. The Bokeh Effect checkbox
+     used to be a hidden second one in this expression, so the two had to agree
+     before anything happened - and the "Turn Bokeh / DoF Off" button, which
+     clears both, was the only place they were ever kept in step. */
   const dofEnabled = document.getElementById('cam-dof')?.checked;
-  const bokehToggle = document.getElementById('cam-bokeh-toggle')?.checked ?? true;
   const bokehShape = document.getElementById('cam-bokeh')?.value || 'circle';
   const bokehSize = document.getElementById('cam-bokeh-size')?.value || 'medium';
   const peaking = document.getElementById('cam-focus-peaking')?.checked;
@@ -9665,28 +10006,33 @@ function updateDoFFilter() {
 
   let filters = [];
 
-  const isBokehActive = dofEnabled && bokehToggle && bokehShape !== 'off' && bokehSize !== 'off';
-  if (isBokehActive && eng && eng.sceneCamera) {
-    const targetPos = getConfiguredCameraFocusTarget(eng, eng.sceneCamera);
-    const actualDist = eng.sceneCamera.position.distanceTo(targetPos);
-    const focusDist = parseFloat(document.getElementById('cam-focus-distance')?.value || actualDist);
-    const aperture = parseFloat(document.getElementById('cam-aperture')?.value || 2.8);
-    const blurSlider = parseFloat(document.getElementById('cam-blur')?.value || 0.35);
-
-    const sizeMult = { off: 0, small: 0.5, medium: 1.0, large: 2.0 }[bokehSize] ?? 1.0;
-    const dofRange = (aperture / 2.8) * 0.45;
-    const defocus = Math.max(0, Math.abs(actualDist - focusDist) - dofRange);
-
-    if (defocus > 0.05 && sizeMult > 0) {
-      const baseBlur = (defocus * 3.5 / aperture) * blurSlider * sizeMult;
-      const blurPx = Math.min(18, Math.max(0.5, baseBlur));
-      if (bokehShape === 'anamorphic') {
-        filters.push(`drop-shadow(${blurPx * 1.5}px 0 ${blurPx}px rgba(99,102,241,0.3)) blur(${blurPx * 0.5}px)`);
-      } else {
-        filters.push(`blur(${blurPx.toFixed(1)}px)`);
-      }
+  /* Depth of field is a depth-buffer effect now, not a CSS canvas filter: the
+     filter softened the subject and the background alike. See the note below. */
+  const isBokehActive = !!dofEnabled && bokehShape !== 'off' && bokehSize !== 'off';
+  if (eng?.taa && typeof eng.taa.setDof === 'function') {
+    if (isBokehActive && eng.sceneCamera) {
+      const targetPos = getConfiguredCameraFocusTarget(eng, eng.sceneCamera);
+      const actualDist = eng.sceneCamera.position.distanceTo(targetPos);
+      const focusDist = parseFloat(document.getElementById('cam-focus-distance')?.value || actualDist);
+      const aperture = parseFloat(document.getElementById('cam-aperture')?.value || 2.8);
+      const blurSlider = parseFloat(document.getElementById('cam-blur')?.value || 0.35);
+      const sizeMult = { off: 0, small: 0.5, medium: 1.0, large: 2.0 }[bokehSize] ?? 1.0;
+      /* A wider aperture means a thinner slice in focus, which is the same
+         number the old code used for its CSS blur radius - kept as the range so
+         the slider still means what the label says. */
+      const dofRange = Math.max(0.05, (aperture / 2.8) * 0.45);
+      const strength = Math.min(1, blurSlider * sizeMult);
+      eng.taa.setDof(focusDist, dofRange, strength);
+    } else {
+      eng.taa.setDof(0, 1, 0);
     }
   }
+  /* The reads above feed the renderer's temporal pass, which already holds the
+     depth texture and can blur by circle of confusion per pixel. The old code
+     pushed `blur(px)` into the element's CSS filter, which has no idea what is
+     near and what is far: it softened the subject, the background and the
+     interface over the canvas by the same amount, so the control either did
+     nothing visible or made the whole viewport mushy. */
 
   // Focus plane indicator visibility in 3D
   if (eng && eng.blenderCam && eng.blenderCam.focusPlane) {
@@ -9732,6 +10078,19 @@ function updateDoFFilter() {
   if (canvas.style.filter !== nextFilter) canvas.style.filter = nextFilter;
 }
 
+/* Turning a Pan, Tilt or Rotation slider means "let me aim this camera". The
+   per-frame autofocus aim would otherwise overwrite the value on the very next
+   tick, and the slider would appear to snap back or to lean the wrong way -
+   which is exactly how a locked camera reads through those three controls.
+   Releasing the aim leaves the focus distance alone, so depth of field keeps
+   working at the distance it had settled on. */
+function releaseAimForManualLook() {
+  const af = document.getElementById('cam-autofocus');
+  if (!af || !af.checked) return;
+  af.checked = false;
+  setAutofocusTargetButton(false);
+}
+
 function triggerAutofocus() {
   const eng = FE.engines.core;
   if (!eng || !eng.sceneCamera || !eng.cube) return;
@@ -9753,7 +10112,6 @@ const btnBokehOff = document.getElementById('btn-bokeh-off');
 if (btnBokehOff) {
   btnBokehOff.onclick = () => {
     const dofEl = document.getElementById('cam-dof'); if (dofEl) dofEl.checked = false;
-    const btEl = document.getElementById('cam-bokeh-toggle'); if (btEl) btEl.checked = false;
     const bShape = document.getElementById('cam-bokeh'); if (bShape) bShape.value = 'off';
     const bSize = document.getElementById('cam-bokeh-size'); if (bSize) bSize.value = 'off';
     updateDoFFilter();
@@ -9761,14 +10119,53 @@ if (btnBokehOff) {
   };
 }
 
-// Quick Autofocus button
+/* Quick Autofocus button, as a toggle. It used to set the Autofocus checkbox to
+   true and call triggerAutofocus(), and that was all: the camera then followed
+   the focus target on every frame for the rest of the session, with the only
+   way out being a checkbox further up the sheet the user had no reason to
+   connect to it. Once the camera is pinned to a target, dragging Pan or Tilt
+   fights the aim that runs every frame - which is what made those two sliders
+   feel like they moved the camera the wrong way. Pressing it again releases
+   the aim and leaves the focus distance where it is. */
+function setAutofocusTargetButton(active) {
+  const btn = document.getElementById('btn-snap-focus');
+  if (!btn) return;
+  const label = document.getElementById('btn-snap-focus-label');
+  if (label) label.textContent = active ? 'Autofocus On - Tap to Release' : 'Autofocus Active Target';
+  btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+  btn.style.color = active ? '#34d399' : '#818cf8';
+  btn.style.borderColor = active ? '#10b981' : '#6366f1';
+  btn.style.background = active ? '#123227' : '#1e2433';
+}
+
 const btnSnapFocus = document.getElementById('btn-snap-focus');
 if (btnSnapFocus) {
   btnSnapFocus.onclick = () => {
     const afCheck = document.getElementById('cam-autofocus');
-    if (afCheck) afCheck.checked = true;
-    triggerAutofocus();
+    const turningOn = !(afCheck && afCheck.checked);
+    if (afCheck) afCheck.checked = turningOn;
+    if (turningOn) {
+      triggerAutofocus();
+    } else {
+      /* Release: stop the per-frame aim, keep the distance it settled on. */
+      FE.toast('Autofocus released - Pan and Tilt are yours again');
+    }
+    setAutofocusTargetButton(turningOn);
   };
+}
+
+/* One place that knows what the toggle says in each state, so the two branches
+   below cannot drift apart the way they do when the strings are written out
+   twice. The label span is what changes; the icon span stays. */
+function setCameraViewButton(btn, inCameraView) {
+  if (!btn) return;
+  const label = btn.querySelector('.cam-view-label');
+  if (label) label.textContent = inCameraView ? 'Exit camera view' : 'Camera view';
+  else btn.textContent = inCameraView ? 'Exit camera view' : 'Camera view';
+  btn.setAttribute('aria-pressed', inCameraView ? 'true' : 'false');
+  btn.setAttribute('aria-label', inCameraView ? 'Exit camera view' : 'Look through this camera');
+  btn.style.color = inCameraView ? '#34d399' : '#818cf8';
+  btn.style.borderColor = inCameraView ? '#10b981' : '#343a65';
 }
 
 // TOGGLE BUTTON: "View as Camera"
@@ -9780,9 +10177,11 @@ document.getElementById('btn-toggle-camera-view').onclick = function() {
   const container = document.getElementById('camera-view-container');
 
   if (isCameraView) {
-    this.textContent = '🌐 Exit Camera View';
-    this.style.color = '#34d399';
-    this.style.borderColor = '#10b981';
+    /* The button is built from an icon span and a label span so that a narrow
+       phone can drop the word and keep the icon - which is what gives the
+       close button its width back. Writing textContent here would flatten both
+       spans into one string and undo that, so only the label is touched. */
+    setCameraViewButton(this, true);
 
     if (eng.oc?.object === eng.viewportCamera) eng.viewportOrbitTarget = eng.oc.target.clone();
     if (eng.blenderCam) {
@@ -9804,9 +10203,7 @@ document.getElementById('btn-toggle-camera-view').onclick = function() {
     }
     FE.toast('Camera View (Blender Frame Active)');
   } else {
-    this.textContent = '🎥 View as Camera';
-    this.style.color = '#818cf8';
-    this.style.borderColor = '#343a65';
+    setCameraViewButton(this, false);
 
     if (eng.oc?.object === eng.sceneCamera && eng.sceneCameraTarget) eng.sceneCameraTarget.copy(eng.oc.target);
     if (eng.blenderCam) {
@@ -9895,33 +10292,50 @@ document.querySelectorAll('#camera-sheet input[type=range]').forEach(el => {
       aimSceneCameraAtConfiguredFocus(c, eng);
       syncTransformToControls(c, true); 
     }
+    /* Rotation X and Rotation Y are the same two axes Pan and Tilt drive, and
+       they were broken the same way - a value written into the euler is gone at
+       the next OrbitControls update. They orbit too, and keep the twin sliders
+       in step. Rotation Z is the roll, which is state now. */
     else if (el.id === 'cam-rot-x') { 
-      c.rotation.x = THREE.MathUtils.degToRad(val); 
-      if (eng.blenderCam) eng.blenderCam.rotation.x = c.rotation.x; 
+      releaseAimForManualLook();
+      const cur = sceneCameraYawPitch(eng);
+      orbitSceneCameraTo(eng, cur.yaw, THREE.MathUtils.degToRad(val));
       const tilt = document.getElementById('cam-tilt'); if (tilt) { tilt.value = val; const o=out('out-tilt'); if(o) o.textContent=val+'°'; }
       syncTransformToControls(c); 
     }
     else if (el.id === 'cam-rot-y') { 
-      c.rotation.y = THREE.MathUtils.degToRad(val); 
-      if (eng.blenderCam) eng.blenderCam.rotation.y = c.rotation.y; 
+      releaseAimForManualLook();
+      const cur = sceneCameraYawPitch(eng);
+      orbitSceneCameraTo(eng, THREE.MathUtils.degToRad(val), cur.pitch);
       const pan = document.getElementById('cam-pan'); if (pan) { pan.value = val; const o=out('out-pan'); if(o) o.textContent=val+'°'; }
       syncTransformToControls(c); 
     }
     else if (el.id === 'cam-rot-z') { 
-      c.rotation.z = THREE.MathUtils.degToRad(val); 
-      if (eng.blenderCam) eng.blenderCam.rotation.z = c.rotation.z; 
+      /* Absolute, not rotateZ: rotateZ accumulates, so moving the slider back
+         to the same value twice would double the roll. */
+      c.userData ||= {};
+      c.userData.roll = THREE.MathUtils.degToRad(val);
+      c.rotation.z = c.userData.roll;
+      c.updateMatrixWorld(true);
+      if (eng.blenderCam) { eng.blenderCam.quaternion.copy(c.quaternion); }
       syncTransformToControls(c); 
     }
     else if (el.id === 'cam-zoom') { setCameraZoom(c, val); }
+    /* Pan sweeps the camera around the target and Tilt raises or lowers it.
+       Both move the camera's position on a sphere - see orbitSceneCameraTo for
+       why rotation cannot be written directly. Pan 0 is the straight-on view,
+       Tilt 0 is level with the target, and Tilt +90 is directly overhead. */
     else if (el.id === 'cam-pan') { 
-      c.rotation.y = THREE.MathUtils.degToRad(val); 
-      if (eng.blenderCam) eng.blenderCam.rotation.y = c.rotation.y; 
+      releaseAimForManualLook();
+      const cur = sceneCameraYawPitch(eng);
+      orbitSceneCameraTo(eng, THREE.MathUtils.degToRad(val), cur.pitch);
       const rotY = document.getElementById('cam-rot-y'); if (rotY) { rotY.value = val; const o=out('out-rot-y'); if(o) o.textContent=val+'°'; }
       syncTransformToControls(c); 
     }
     else if (el.id === 'cam-tilt') { 
-      c.rotation.x = THREE.MathUtils.degToRad(val); 
-      if (eng.blenderCam) eng.blenderCam.rotation.x = c.rotation.x; 
+      releaseAimForManualLook();
+      const cur = sceneCameraYawPitch(eng);
+      orbitSceneCameraTo(eng, cur.yaw, THREE.MathUtils.degToRad(val));
       const rotX = document.getElementById('cam-rot-x'); if (rotX) { rotX.value = val; const o=out('out-rot-x'); if(o) o.textContent=val+'°'; }
       syncTransformToControls(c); 
     }
@@ -10065,10 +10479,13 @@ document.querySelectorAll('#camera-sheet input[type=checkbox]').forEach(el => {
       if (isChecked && eng && eng.sceneCamera) {
         triggerAutofocus();
       }
+      /* The sheet's checkbox and the toggle button are the same state; they
+         used to be able to disagree, leaving a camera that followed the target
+         after the button said it was off. */
+      setAutofocusTargetButton(isChecked);
     }
     else if (el.id === 'cam-focus-peaking') { updateDoFFilter(); }
     else if (el.id === 'cam-dof') { updateDoFFilter(); }
-    else if (el.id === 'cam-bokeh-toggle') { updateDoFFilter(); }
     else if (el.id === 'cam-wb-auto') {
       if (isChecked) {
         const kIn = document.getElementById('cam-kelvin'); if (kIn) { kIn.value = 6500; const o=out('out-kelvin'); if(o) o.textContent='6500 K'; }

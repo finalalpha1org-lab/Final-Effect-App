@@ -190,6 +190,12 @@ const { cube, scene } = makeCube();
 const engineStub = makeEngine(scene, cube);
 
 globalThis.THREE = THREE;
+/* The app gives the core engine a 3D cursor (index.html: eng.cursor3d), and
+   Edit Mode's "Cursor" pivot reads it. Without it here the pivot would always
+   fall back to the origin and the pivot test could not tell the two modes
+   apart. */
+engineStub.cursor3d = { position: new Vector3(0, 0, 0) };
+
 globalThis.FE = {
   current: 'core',
   engines: { core: engineStub },
@@ -432,8 +438,11 @@ test("one button in the main toolbar opens the edit tools, and they reach the ke
   assert.equal(elementFor('edit-category-bar').hidden, false, 'the categories live inside that panel');
 
   const tools = elementFor('edit-sheet-tools');
-  assert.equal(tools.children.length, 12, 'the Select sub-toolbar lists its twelve tools');
-  const all = tools.children.find((button) => button.dataset.editCommand === 'all');
+  /* Buttons, not children: the row also carries hairlines between tool groups,
+     which are not tools and must not be counted as one. */
+  const toolButtons = () => [...tools.children].filter((child) => child.dataset && child.dataset.editCommand);
+  assert.equal(toolButtons().length, 12, 'the Select sub-toolbar lists its twelve tools');
+  const all = toolButtons().find((button) => button.dataset.editCommand === 'all');
   assert.ok(all, 'the Select sub-toolbar has an All button');
   all.click();
   assert.equal(exp.fe_edit_sel_count(), exp.fe_edit_vert_count(), 'the All button did not reach the kernel');
@@ -443,18 +452,18 @@ test("one button in the main toolbar opens the edit tools, and they reach the ke
   assert.ok(mesh, 'the Mesh category button is missing from the shipped panel');
   mesh.click();
   assert.equal(EditMode.state.category, 'mesh');
-  assert.equal(elementFor('edit-sheet-tools').children.length, 15, 'the Mesh sub-toolbar replaced the Select one');
+  assert.equal(toolButtons().length, 15, 'the Mesh sub-toolbar replaced the Select one');
 
   /* The amount slider belongs to the tool, not to the panel: it appears for
      Extrude and disappears for Poke. */
   EditMode.setMode('face');
   const meshTools = elementFor('edit-sheet-tools');
-  meshTools.children.find((button) => button.dataset.editCommand === 'extrude').click();
+  [...meshTools.children].find((button) => button.dataset && button.dataset.editCommand === 'extrude').click();
   assert.equal(elementFor('edit-amount-row').hidden, false, 'Extrude needs its distance slider');
   assert.ok(exp.fe_edit_tri_count() > 12, 'Extrude did not change the mesh');
 
   const before = exp.fe_edit_tri_count();
-  meshTools.children.find((button) => button.dataset.editCommand === 'poke').click();
+  [...meshTools.children].find((button) => button.dataset && button.dataset.editCommand === 'poke').click();
   assert.ok(exp.fe_edit_tri_count() > before, 'Poke did not split the selected faces');
   assert.equal(elementFor('edit-amount-row').hidden, true, 'Poke has no amount to set');
 
@@ -502,16 +511,37 @@ test('Edit Mode is entered from the mode dropdown and nowhere else', () => {
      neither one a copy of another application's panel. */
   const barCss = html.slice(html.indexOf('.edit-sheet-head {'), html.indexOf('.edit-bar-sep {'));
   assert.match(barCss, /\.edit-sheet-head \.tool \{ gap: 6px;/, 'the category row is a row of tools');
-  const subCss = html.slice(html.indexOf('#edit-sheet-tools {', barCss.length + html.indexOf('.edit-sheet-head {')), html.indexOf('.edit-sheet-row {'));
-  assert.match(subCss, /flex-wrap: nowrap/, 'the tool row is one row, not a grid of tiles');
-  assert.match(subCss, /overflow-x: auto/, 'and it scrolls sideways when it runs out of room');
+  /* The tool row used to be a nowrap strip that scrolled sideways, which on a
+     phone showed four of twelve tools and hid the rest behind a scroll nobody
+     discovers. It wraps into a grid so the whole category is visible, and the
+     groups are therefore visible too. */
+  const subCss = html.slice(html.indexOf('#edit-sheet-tools {', barCss.length + html.indexOf('.edit-sheet-head {')), html.indexOf('.edit-tool {'));
+  assert.match(subCss, /display: grid/, 'the tool row is a grid, not a strip that runs off the edge');
+  assert.match(subCss, /grid-template-columns: repeat\(auto-fill, minmax\(74px, 1fr\)\)/,
+    'and it fills the width it has');
+  assert.ok(!/overflow-x: auto/.test(subCss), 'nothing hides behind a sideways scroll');
   /* The panel floats; it does not wall the viewport in. */
   const sheetCss = html.slice(html.indexOf('#edit-sheet {'), html.indexOf('.edit-sheet-head {'));
   assert.match(sheetCss, /position: fixed/, 'the tool panel is a popover');
   assert.match(sheetCss, /border-radius: 14px/, 'and it has its own rounded shape');
   /* A hard ceiling, in viewport units and in pixels: the panel is a strip of
      tools at the bottom of the screen and may never grow into the model. */
-  assert.match(sheetCss, /max-height: min\(34dvh, 280px\)/, 'the panel has a hard maximum height');
+  assert.match(sheetCss, /max-height: min\(58dvh, 460px\)/, 'the panel has a hard maximum height');
+
+  /* The panel does not scroll as a whole any more. It used to, and the grip and
+     the pinned category row both stuck at top:0 and slid over one another -
+     which is exactly what the sliced labels in the report were. The body takes
+     the scroll; the grip and the head stay put. */
+  const bodyStart = html.indexOf('#edit-sheet-body {');
+  assert.ok(bodyStart > 0, 'the sheet needs a body that scrolls instead of the sheet');
+  const bodyCss = html.slice(bodyStart, bodyStart + 600);
+  assert.match(bodyCss, /overflow-y: auto/, 'the body is what scrolls');
+  assert.match(bodyCss, /min-height: 0/, 'and it may shrink below its content, or it pushes the fixed rows out');
+  assert.match(bodyCss, /flex: 1 1 auto/, 'it takes the height the fixed rows leave');
+  /* and the head it sits under is no longer sticky at the same offset as the grip */
+  const headCss = html.slice(html.indexOf('.edit-sheet-head {'), html.indexOf('.edit-sheet-head {') + 400);
+  assert.ok(!/position: sticky/.test(headCss), 'the head no longer competes with the grip for top:0');
+  assert.match(headCss, /flex: none/, 'the category row may not be squeezed by the sheet');
 
   /* The settings inside it read top to bottom: one label, one control across
      the full width. Side by side they left the right half of every row empty. */
@@ -619,4 +649,242 @@ test('the cage wireframe follows the faces, so a face has no line across it', ()
     globalThis.getActiveObjectMesh = savedObject;
     scene.remove(object);
   }
+});
+
+/* ---- kernel features that had no control -------------------------------- */
+
+test('the pivot control turns a transform about the cursor, not the median', () => {
+  /* fe_edit_set_pivot existed and was never called: rotate and scale always
+     turned about the middle of the selection. Both modes are driven here over
+     the same mesh and the same selection, and they must give different
+     geometry - otherwise the control is decoration. */
+  EditMode.enter();
+  EditMode.setMode('vertex');
+  EditMode.runTool('all');
+
+  const readVerts = () => {
+    const n = exp.fe_edit_vert_count();
+    const ptr = exp.fe_edit_pos_ptr();
+    return Array.from(new Float32Array(exp.memory.buffer, ptr, n * 3));
+  };
+  const xRange = (v) => {
+    const xs = v.filter((_, i) => i % 3 === 0);
+    return [Math.min(...xs), Math.max(...xs)];
+  };
+
+  /* Scale is a drag tool, not a one-shot command, so it is driven through the
+     kernel the way the gesture path drives it. */
+  const scaleAll = () => {
+    exp.fe_edit_undo_push();
+    exp.fe_edit_scale(2, 2, 2, 0);
+  };
+
+  EditMode.setPivot(0);
+  assert.equal(EditMode.state.pivotMode, 0);
+  scaleAll();
+  const [medMin, medMax] = xRange(readVerts());
+  EditMode.undo();
+
+  /* Park the app's 3D cursor away from the mesh centre; the bridge reads it
+     from FE.engines.core.cursor3d.position. */
+  FE.engines.core.cursor3d.position.set(3, 0, 0);
+  EditMode.setPivot(1);
+  assert.equal(EditMode.state.pivotMode, 1);
+  /* Re-apply with the cursor in its new place: setPivot reads the cursor, so
+     the move has to happen before it, which it does. */
+  scaleAll();
+  const [curMin, curMax] = xRange(readVerts());
+
+  assert.notDeepEqual([curMin, curMax], [medMin, medMax],
+    'Cursor pivot must move the geometry somewhere the median pivot does not');
+  EditMode.undo();
+  FE.engines.core.cursor3d.position.set(0, 0, 0);
+  EditMode.setPivot(0);
+});
+
+test('an unknown pivot mode falls back to the median instead of the missing one', () => {
+  /* The kernel accepts 2 ("individual origins") and does not implement it: it
+     silently behaves as the median. The control offers only 0 and 1 for that
+     reason, and this pins the fallback so a future 2 cannot arrive unnoticed. */
+  assert.equal(EditMode.setPivot(2), 0, 'mode 2 is not offered and not accepted');
+  assert.equal(EditMode.setPivot(1), 1);
+  assert.equal(EditMode.setPivot(0), 0);
+});
+
+test('the display angle decides which near-coplanar edges are drawn', () => {
+  /* fe_edit_set_display_angle changes the threshold the kernel hides edges by,
+     and nothing in the UI reached it. A folded pair of triangles is the case
+     that shows the difference: flat enough to be one face at a low angle, a
+     real crease at a high one. */
+  const folded = new Float32Array([
+    -1, 0, 0,
+     0, 0, 0,
+     1, 0.84, 0,
+     0, 0, -1
+  ]);
+  const idx = new Uint32Array([0, 1, 3, 1, 2, 3]);
+  const posPtr = exp.fe_malloc(folded.length * 4);
+  new Float32Array(exp.memory.buffer, posPtr, folded.length).set(folded);
+  const idxPtr = exp.fe_malloc(idx.length * 4);
+  new Uint32Array(exp.memory.buffer, idxPtr, idx.length).set(idx);
+  assert.equal(exp.fe_edit_upload(4, posPtr, 2, idxPtr, 0, 0), 1);
+
+  const drawn = (degrees) => {
+    exp.fe_edit_set_display_angle(degrees);
+    const n = exp.fe_edit_edge_count();
+    const p = exp.fe_edit_edge_display_ptr();
+    return Array.from(new Uint8Array(exp.memory.buffer, p, n)).filter(Boolean).length;
+  };
+
+  const low = drawn(5);
+  const high = drawn(90);
+  assert.ok(low > high, `a low angle draws the crease (${low}), a high one drops it (${high})`);
+
+  /* And the bridge clamps to the range the kernel takes. */
+  assert.equal(EditMode.setDisplayAngle(500), 180);
+  assert.equal(EditMode.setDisplayAngle(-20), 0);
+  assert.equal(EditMode.setDisplayAngle(34), 34);
+  assert.equal(EditMode.state.displayAngle, 34);
+
+  exp.fe_edit_set_display_angle(34);
+  EditMode.enter();
+});
+
+test('both controls exist in the sheet and are wired to the kernel', () => {
+  const html = readFileSync('index.html', 'utf8');
+  const bridge = readFileSync('edit-mode.js', 'utf8');
+  for (const id of ['edit-pivot', 'edit-display-angle', 'edit-display-angle-out']) {
+    assert.ok(html.includes(`id="${id}"`), `#${id} missing from the sheet`);
+  }
+  /* Two pivot options, and the one that does nothing is not one of them. */
+  const select = html.slice(html.indexOf('id="edit-pivot"'));
+  const options = select.slice(0, select.indexOf('</select>'));
+  assert.equal((options.match(/<option/g) || []).length, 2);
+  assert.match(options, /value="0"/);
+  assert.match(options, /value="1"/);
+  assert.ok(!/value="2"/.test(options), 'the unimplemented mode is not offered');
+
+  assert.match(bridge, /fe_edit_set_pivot\(/);
+  assert.match(bridge, /fe_edit_set_display_angle\(/);
+  /* Applied on entry, so a session does not depend on the user touching them. */
+  assert.match(bridge, /applyPivot\(\);[\s\S]{0,40}applyDisplayAngle\(\);/);
+});
+
+/* The report that started this: "every tool is broken and overlapping, the
+   panel cannot be adjusted, and there is no order to the tools". The panel's
+   rows were squeezed into each other because the rule that was supposed to
+   prevent it named an id the element does not have. */
+test('the sheet is laid out so nothing overlaps and the panel can be resized', () => {
+  const html = readFileSync('index.html', 'utf8');
+
+  /* The dead selector, and the class that replaced it. */
+  assert.ok(!html.includes('#edit-sheet-head {'), 'the id-based selector must not come back: no element has that id');
+  assert.ok(html.includes('<nav class="edit-sheet-head" id="edit-category-bar"'), 'the head is a class, so its rules must be too');
+
+  /* No child of the sheet may be compressed. Every row keeps its height and the
+     body scrolls instead. */
+  const sheetCss = html.slice(html.indexOf('#edit-sheet {'), html.indexOf('.edit-sheet-row {'));
+  assert.match(sheetCss, /#edit-sheet > \* \{ flex: none; \}/, 'rows may not be squeezed into each other');
+  assert.match(sheetCss, /#edit-sheet > #edit-sheet-body \{ flex: 1 1 auto; \}/, 'except the one that takes the leftover height');
+
+  /* The grip has a real range: up to the ceiling and down to a floor. A drag
+     that could only ever go up is the "cannot adjust the panel" complaint. */
+  const grip = html.slice(html.indexOf('FE-SHEET-GRIP'));
+  assert.match(grip, /function floorFor/, 'the handle needs a floor to pull down to');
+  assert.match(grip, /const floor = floorFor\(drag\.sheet, drag\.natural\);/, 'and the drag must use it');
+  assert.match(grip, /SHEET_CEILING = \{ 'edit-sheet': 0\.62 \}/, 'the ceiling matches the stylesheet');
+  /* It is raised above the resting height, or the handle has nowhere to travel. */
+  assert.match(grip, /Math\.max\(Math\.round\(viewHeight\(\) \* cap\), natural \+ 90\)/);
+});
+
+test('the settings rows follow the tool instead of sitting there for every tool', () => {
+  const bridge = readFileSync('edit-mode.js', 'utf8');
+  /* Fill and Delete have no axis and no pivot; a row that changes nothing for
+     them is the "UI sits there for no reason" part of the report. */
+  assert.match(bridge, /const AXIS_TOOLS = new Set\(\[[^\]]*'move'[^\]]*\]\)/);
+  assert.match(bridge, /axisRow\.hidden = !AXIS_TOOLS\.has\(state\.tool\)/);
+  assert.match(bridge, /pivotRow\.hidden = state\.category !== 'transform'/);
+});
+
+test('the tool rows are ordered in groups, and every tool still renders', () => {
+  const bridge = readFileSync('edit-mode.js', 'utf8');
+
+  /* Every tool that exists must appear in some group, and every id in a group
+     must be a real tool - a typo would silently sort a tool to the end. */
+  const toolsBlock = bridge.slice(bridge.indexOf('const TOOLS = ['), bridge.indexOf('const BY_ID'));
+  const ids = [...toolsBlock.matchAll(/\{ id: '([a-z]+)'/g)].map((m) => m[1]);
+  const groupsBlock = bridge.slice(bridge.indexOf('const TOOL_GROUPS'), bridge.indexOf('const state = {'));
+  const grouped = [...groupsBlock.matchAll(/'([a-z]+)'/g)].map((m) => m[1]);
+  const ungrouped = ids.filter((id) => !grouped.includes(id));
+  assert.deepEqual(ungrouped, [], `these tools have no group and would sort to the end: ${ungrouped}`);
+  const ghosts = grouped.filter((id) => !ids.includes(id));
+  assert.deepEqual(ghosts, [], `the groups name tools that do not exist: ${ghosts}`);
+
+  /* And the divider is a hairline, not a tool. */
+  assert.match(bridge, /edit-tool-sep/, 'groups are separated visually');
+  const html = readFileSync('index.html', 'utf8');
+  /* In a grid a 1px-wide flex item would be a cell, so the separator spans the
+     row and draws a line across it. */
+  assert.match(html, /\.edit-tool-sep \{[^}]*grid-column: 1 \/ -1/, 'the separator spans the row');
+  assert.match(html, /\.edit-tool-sep \{[^}]*height: 1px/, 'and it is a hairline');
+});
+
+/* Screenshot two: the pivot and edge-angle row was still on screen with the
+   Select tool chosen. The bridge hid it correctly - the stylesheet undid it.
+   `#edit-pivot-row { display: grid }` is an id selector and outranks
+   `.edit-sheet-row[hidden] { display: none }`, so the row could never be hidden
+   at all. Any id that sets `display` needs its own [hidden] rule. */
+test('a row whose id sets display can still be hidden', () => {
+  const html = readFileSync('index.html', 'utf8');
+
+  /* Every row the bridge can hide, and whether its id-based display rule is
+     overridden for the hidden state. A row that is never hidden - the body, the
+     tool grid - needs no such rule. */
+  const bridge = readFileSync('edit-mode.js', 'utf8');
+  /* `const row = byId('edit-x-row'); if (row) row.hidden = ...` */
+  const hiddenIds = [...bridge.matchAll(/byId\('(edit-[a-z-]+)'\)[\s\S]{0,80}?\.hidden\s*=/g)].map((m) => m[1]);
+  assert.ok(hiddenIds.includes('edit-pivot-row'), 'the pivot row is one the bridge hides');
+  for (const id of [...new Set(hiddenIds)]) {
+    const setsDisplay = new RegExp(`#${id}\\s*\\{[^}]*display\\s*:`).test(html);
+    if (!setsDisplay) continue;
+    assert.ok(
+      new RegExp(`#${id}\\[hidden\\]\\s*\\{\\s*display:\\s*none`).test(html),
+      `#${id} sets display but has no [hidden] rule, so the bridge cannot hide it`
+    );
+  }
+
+  /* And it is the row the bridge actually hides, for the tool it chooses. */
+  assert.match(bridge, /pivotRow\.hidden = state\.category !== 'transform'/);
+});
+
+/* Screenshot three: the Vertices / Edges / Faces row was crushed under the tool
+   grid with its labels sliced, so the one control that decides what a selection
+   takes was unreachable. */
+test('the body cannot squash its rows, including the one that scrolls sideways', () => {
+  const html = readFileSync('index.html', 'utf8');
+  const bodyCss = html.slice(html.indexOf('#edit-sheet-body {'), html.indexOf('#edit-sheet-tools {'));
+  assert.match(bodyCss, /display: flex/, 'the body is a column');
+  assert.match(bodyCss, /#edit-sheet-body > \* \{ flex: none; \}/,
+    'its rows may not be squeezed');
+  /* The reason it matters here and not on the sheet: a flex item with its own
+     overflow gets an automatic minimum size of zero, so the mode row - which
+     has overflow-x: auto - shrinks to nothing and its buttons spill over. */
+  const modeCss = html.slice(html.indexOf('.edit-mode-row {'), html.indexOf('.edit-mode-hint {'));
+  assert.match(modeCss, /overflow-x: auto/, 'the mode row is one of those items');
+  assert.match(modeCss, /\.edit-mode-row \.tool \{ flex: none/, 'and its own buttons do not shrink either');
+
+  /* The row is a direct child of the body, so the rule reaches it. */
+  const body = html.slice(html.indexOf('<div id="edit-sheet-body">'), html.indexOf('<p class="edit-hint"'));
+  assert.match(body, /<div class="edit-mode-row" id="edit-mode-row"/, 'the mode row lives in the body');
+});
+
+test('changing category forgets the tool that belonged to the old one', () => {
+  const bridge = readFileSync('edit-mode.js', 'utf8');
+  const handler = bridge.slice(bridge.indexOf('state.category = id;') - 500, bridge.indexOf('state.category = id;') + 200);
+  /* Sphere's Factor slider and the proportional row followed Select into
+     view because `state.tool` still named a tool from Transform. */
+  assert.match(handler, /state\.tool = null;[\s\S]{0,120}state\.category = id;/,
+    'the tool is cleared before the new category is rendered');
+  /* And nothing downstream assumes it is a tool that exists. */
+  assert.match(bridge, /const tool = BY_ID\.get\(state\.tool\);/, 'the lookup is a Map.get, which tolerates null');
 });

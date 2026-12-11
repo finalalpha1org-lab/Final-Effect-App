@@ -30,7 +30,14 @@ test('Annotate creates world-space 3D lines and is bounded to the actual viewpor
   const start=app.indexOf('function pick3DAnnotationPoint'),end=app.indexOf('// Camera projection helpers',start);
   assert.ok(start>=0&&end>start);
   const body=app.slice(start,end);
-  assert.ok(body.includes('rendererCanvas = eng?.renderer?.domElement'));
+  /* The core engine exposes its renderer as `r`; there is no `renderer` key.
+     The old assertion pinned the wrong name, so the test passed while the tool
+     returned null on its second line and every stroke was discarded. */
+  assert.ok(body.includes('const renderer = eng?.r || eng?.renderer;'),
+    'the annotation picker must read the renderer name the engine actually exposes');
+  assert.ok(body.includes('const rendererCanvas = renderer?.domElement;'));
+  assert.ok(!body.includes('eng?.renderer?.domElement'),
+    'reading only `renderer` is the bug: the engine has `r`');
   assert.ok(/new THREE\.Raycaster\(\)/.test(body));
   assert.ok(/new THREE\.Line\(/.test(body));
   assert.ok(/new THREE\.TubeGeometry\(curve,segments,radius,5,false\)/.test(body),'finished strokes should become thick world-space meshes');
@@ -111,4 +118,72 @@ test('Fluid exposes a higher-resolution, explicitly bounded simulation budget', 
   assert.ok(/number\(record\.params, 'Surface Resolution', 64\)\), 16, 96/.test(simulation));
   assert.ok(app.includes('768 SPH particles and 96 surface cells'));
   assert.ok(app.includes('not a 256³ grid/full CFD solver'));
+});
+
+test('a tool that needs a selection says so instead of doing nothing', () => {
+  /* "Some of the tools do not work" was a tool with nothing selected: the
+     kernel returned 0, no undo entry was pushed, and no message appeared - the
+     same picture as a broken button. */
+  const bridge = readFileSync('edit-mode.js', 'utf8');
+  const runTool = bridge.slice(bridge.indexOf('function runTool(id)'), bridge.indexOf('function modeText()'));
+  assert.match(runTool, /if \(tool\.needsSelection && exp\.fe_edit_sel_count\(\) === 0\)/,
+    'the selection requirement is checked before anything touches the kernel');
+  assert.match(runTool, /toast\(`\$\{tool\.label\}: select something first`\)/,
+    'and it names the tool the user pressed');
+  /* Enforcing it before the kernel call, not after: after, the toast reads as a
+     failure of an operation that already ran. */
+  const guardAt = runTool.indexOf('tool.needsSelection');
+  const callAt = runTool.indexOf('result = handler(exp)');
+  assert.ok(guardAt > 0 && guardAt < callAt, 'the guard runs first');
+});
+
+test('the performance governor ignores frames the user produced while dragging', () => {
+  /* Dragging the camera or the gizmo costs frame time the resting scene does
+     not. Feeding those frames to the governor made it step the resolution down
+     mid-drag: the quality visibly dropped while working. */
+  const engine = readFileSync('fe-cpp-engine.js', 'utf8');
+  const tick = engine.slice(engine.indexOf('tickPerformanceGovernor() {'), engine.indexOf('const perfStats'));
+  assert.match(tick, /const interacting =/, 'the tick has to know whether the user is interacting');
+  assert.match(tick, /window\.FEInputBusy/, 'the drag flags live in index.html, so they are read through it');
+  assert.match(tick, /if \(interacting\) \{[\s\S]{0,260}return;/,
+    'and the sample is dropped before it reaches the kernel');
+  assert.doesNotMatch(tick, /typeof isTransformSliderInteracting !== 'undefined'/,
+    'reading a closure variable by name from another module is undefined, not false');
+
+  /* The flags have to exist, and OrbitControls does not keep one. */
+  const app = readFileSync('index.html', 'utf8');
+  assert.match(app, /let orbitDragging = false;/);
+  assert.match(app, /oc\.addEventListener\('start', \(\) => \{ orbitDragging = true; \}\)/);
+  assert.match(app, /oc\.addEventListener\('end', \(\) => \{ orbitDragging = false; \}\)/);
+  assert.match(app, /window\.FEInputBusy = \(\) => !!\(isGizmoDragging \|\| isTransformSliderInteracting \|\| orbitDragging\)/,
+    'and one function publishes all three to the engine');
+});
+
+test('the Filament note describes what the build actually does', () => {
+  /* It used to promise a ~3.5 MB download and warn that Filament was missing
+     from the portable build. Both were true before the bundle existed and
+     neither is now, so the yellow line was telling the user to expect a
+     failure that cannot happen. */
+  const app = readFileSync('index.html', 'utf8');
+  const note = app.slice(app.indexOf('id="render-filament-note"'), app.indexOf('</p>', app.indexOf('id="render-filament-note"')));
+  assert.ok(!/downloads ~3\.5 MB/.test(note), 'the download warning is stale');
+  assert.ok(!/not in the portable build/.test(note), 'and so is the portable-build warning');
+  assert.match(note, /no download/, 'the note says the runtime is built in');
+});
+
+test('temporal AA does not smear the picture while the camera is being dragged', () => {
+  /* `blend` is the fraction of the new frame per frame. At the resting 0.12
+     each frame is 88% the previous one, which is correct on a still scene and
+     wrong during a drag: the image trails its own position by several frames,
+     and that is what "the quality drops while I manipulate" was. The pass now
+     takes a per-frame interactive flag and lowers its own accumulation. */
+  const taa = readFileSync('fe-taa.js', 'utf8');
+  assert.match(taa, /setInteractive\(value\) \{ opts\.interactive = !!value; \}/);
+  assert.match(taa, /interactive: false,/, 'and starts with it off');
+  assert.match(taa, /opts\.interactive \? 0\.5 : opts\.blend/,
+    'the accumulation is lowered while a gesture is in progress');
+
+  const app = readFileSync('index.html', 'utf8');
+  assert.match(app, /this\.taa\.setInteractive\?\.\(typeof window\.FEInputBusy === 'function' && window\.FEInputBusy\(\)\)/,
+    'and the engine tick tells it when the user is dragging');
 });

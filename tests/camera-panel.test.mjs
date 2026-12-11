@@ -136,7 +136,10 @@ test('the sliders show what the camera holds, not what was last typed', () => {
   ctx.syncCameraSlidersFromScene();
   assert.equal(zoom.value, '1.75', 'the zoom slider shows the user\'s zoom, not the projection product');
   assert.equal(crop.value, '1.5', 'the crop preset follows the sensor');
-  assert.match(label.textContent, /Perspective/, 'and the panel says which lens it is editing');
+  /* The header shows "Persp." on a phone - the full word was part of what ran
+     the row out of width - and keeps "Perspective" in the title attribute. */
+  assert.match(label.textContent, /Persp/, 'and the panel says which lens it is editing');
+  assert.match(label.title, /Perspective/, 'with the full word kept for a hover');
 
   /* While the user is dragging a slider, the sync must not fight them. */
   zoom.value = '0.50';
@@ -241,4 +244,127 @@ test('the panel has no dead controls and no fake effects', () => {
   const sliders = html.slice(html.indexOf("el.id === 'cam-stab-smooth'"), html.indexOf("el.id === 'cam-stab-smooth'") + 400);
   assert.match(sliders, /applyCameraStabilization\(eng\)/);
   assert.ok(!/dampingFactor = 0\.01/.test(sliders), 'no second, ungated copy of the curve');
+});
+
+test('the camera header cannot push its close button off the screen', () => {
+  /* The report: on a phone the title, the camera label and the "View as
+     Camera" button each claimed their full text width in a flex row, so the
+     close button - last item, margin-left:auto - was the one past the right
+     edge. A control that cannot be reached is not a styling nit. */
+  const head = html.slice(html.indexOf('.camera-sheet-head {'), html.indexOf('.camera-sheet-title {'));
+  assert.match(head, /display:\s*grid/, 'the header is a grid, not a flex row holding text that cannot shrink');
+  assert.match(head, /grid-template-columns:\s*minmax\(0,\s*1fr\)\s+auto/,
+    'the actions column is auto and the title column is the one that truncates');
+  assert.doesNotMatch(head, /justify-content:\s*space-between/,
+    'space-between was what let the last item leave the row');
+
+  const actions = html.slice(html.indexOf('.camera-header-actions {'), html.indexOf('#btn-toggle-camera-view {'));
+  assert.match(actions, /flex:\s*none/, 'the action group does not shrink');
+
+  const close = html.slice(html.indexOf('.camera-close {'), html.indexOf('.camera-close:active'));
+  assert.match(close, /width:\s*30px/, 'and the close button has a fixed touch target of its own');
+  assert.match(close, /min-width:\s*30px/);
+
+  /* The label is what used to take the room, so it must be allowed to shrink. */
+  const title = html.slice(html.indexOf('.camera-sheet-title {'), html.indexOf('.camera-header-actions {'));
+  assert.match(title, /min-width:\s*0/);
+  assert.match(html, /\.camera-sheet-title small \{[^}]*text-overflow:\s*ellipsis/,
+    'the camera name truncates instead of pushing');
+});
+
+test('Pan and Tilt cannot bank the camera, and a lock cannot fight them', () => {
+  /* The scene camera defaulted to XYZ Euler order. Pan writes rotation.y and
+     Tilt writes rotation.x, and in XYZ a pitch applied after a yaw banks the
+     horizon - the camera leans towards a corner, which is the "it goes wrong,
+     it leans to one angle" report. YXZ applies the yaw around the world up axis
+     and the pitch inside it, so tilt stays a pitch. */
+  assert.match(html, /sceneCamera\.rotation\.order = 'YXZ'/,
+    'the scene camera has to use the order a camera wants');
+  /* A camera swapped in later (project load) has to keep it. */
+  const replace = html.slice(html.indexOf('const replaceSceneCamera ='), html.indexOf('const replaceViewportCamera ='));
+  assert.match(replace, /nextCamera\.rotation\.order = 'YXZ'/);
+
+  /* And an aim that runs every frame would overwrite a slider on the next tick,
+     so touching Pan/Tilt/Rotation releases it. */
+  assert.match(html, /function releaseAimForManualLook\(\)/);
+  const pan = html.slice(html.indexOf("else if (el.id === 'cam-pan')"), html.indexOf("else if (el.id === 'cam-tilt')"));
+  assert.match(pan, /releaseAimForManualLook\(\);/, 'Pan releases the aim before it writes');
+  const tilt = html.slice(html.indexOf("else if (el.id === 'cam-tilt')"), html.indexOf("// 3. Focus"));
+  assert.match(tilt, /releaseAimForManualLook\(\);/, 'so does Tilt');
+});
+
+test('Autofocus Active Target is a toggle, not a one-way switch', () => {
+  /* It set the checkbox true and called triggerAutofocus(), and that was it:
+     the camera then followed the focus target every frame for the rest of the
+     session. The only way out was a checkbox further up the sheet. */
+  const handler = html.slice(html.indexOf('const btnSnapFocus'), html.indexOf('const btnSnapFocus') + 1400);
+  assert.match(handler, /const turningOn = !\(afCheck && afCheck\.checked\)/,
+    'pressing it again has to turn the aim off');
+  assert.match(handler, /setAutofocusTargetButton\(turningOn\)/);
+  assert.match(html, /function setAutofocusTargetButton\(active\)/);
+  /* The checkbox and the button are the same state. */
+  assert.match(html, /setAutofocusTargetButton\(isChecked\)/,
+    'the sheet checkbox has to keep the button in step');
+  assert.match(html, /id="btn-snap-focus"[^>]*aria-pressed="false"/);
+});
+
+test('depth of field is per pixel, and one switch turns it on', () => {
+  /* It used to push blur(px) into the canvas element's CSS filter, which has no
+     depth information at all: the subject and the background went soft by the
+     same amount, so the control either did nothing or made the viewport mushy. */
+  const dof = html.slice(html.indexOf('function updateDoFFilter'), html.indexOf('function updateDoFFilter') + 2600);
+  assert.doesNotMatch(dof, /filters\.push\(`blur\(/, 'no CSS blur pretending to be depth of field');
+  assert.match(dof, /eng\.taa\.setDof\(/, 'the depth pass is what draws it');
+
+  /* Two switches and two selects all had to agree before anything happened. */
+  assert.match(dof, /const dofEnabled = document\.getElementById\('cam-dof'\)\?\.checked/);
+  assert.ok(!/cam-bokeh-toggle/.test(html), 'the hidden second switch is gone');
+  /* The pass has to run when it is the thing drawing DoF, even if TAA is off. */
+  assert.match(html, /this\.taa\.ok && \(this\.taa\.enabled \|\| this\.taa\.dofEnabled\)\) this\.taa\.render\(/,
+    'the engine picks the pass whenever it draws the depth effect');
+});
+
+test('Pan and Tilt orbit the camera, because a written rotation does not survive a frame', () => {
+  /* This is the actual bug, and it took three attempts to see it. Writing
+     rotation.y / rotation.x looks correct in a unit test - the value is there -
+     but OrbitControls.update() re-aims the camera at its target with lookAt on
+     every frame, and lookAt rewrites the whole rotation. The slider's value was
+     gone before the next frame: the view snapped back and the number jumped.
+     Orbiting changes the camera's position on a sphere instead, which is the
+     same model OrbitControls keeps, so update() leaves it alone. */
+  assert.match(html, /function orbitSceneCameraTo\(eng, yawRad, pitchRad\)/);
+  const orbit = html.slice(html.indexOf('function orbitSceneCameraTo'), html.indexOf('function sceneCameraYawPitch'));
+  assert.match(orbit, /camera\.position\.set\(/, 'it moves the camera');
+  assert.match(orbit, /camera\.lookAt\(target\)/, 'and aims it at the target it orbits');
+  assert.match(orbit, /eng\.oc\.update\(\)/, 'and tells the controls, so the next frame agrees');
+  assert.ok(!/rotation\.[xyz]\s*=/.test(orbit), 'it must not write the rotation - that is what got wiped');
+
+  const pan = html.slice(html.indexOf("else if (el.id === 'cam-pan')"), html.indexOf("else if (el.id === 'cam-tilt')"));
+  assert.match(pan, /orbitSceneCameraTo\(/, 'Pan orbits');
+  assert.ok(!/rotation\.y\s*=/.test(pan), 'Pan must not write rotation.y');
+  const tilt = html.slice(html.indexOf("else if (el.id === 'cam-tilt')"), html.indexOf('// 3. Focus'));
+  assert.match(tilt, /orbitSceneCameraTo\(/, 'Tilt orbits');
+  assert.ok(!/rotation\.x\s*=/.test(tilt), 'Tilt must not write rotation.x');
+
+  /* The readback has to come from the position, and be wrapped: the initial
+     view sits at pan -135, and atan2 reports it as 225. */
+  const sync = html.slice(html.indexOf('function syncCameraSlidersFromScene'), html.indexOf('function getConfiguredCameraFocusTarget'));
+  assert.match(sync, /sceneCameraYawPitch\(eng\)/, 'the sliders read the orbit, not the euler');
+  assert.match(sync, /% 360 \+ 360\) % 360 - 180/, 'and wrap into -180..180');
+  /* Pan covers a full turn: -135 is where the camera starts. */
+  assert.match(html, /id="cam-pan" type="range" min="-180" max="180"/,
+    'a -90..90 slider cannot even show the starting pan of -135');
+});
+
+test('roll is state, because lookAt zeroes rotation.z every frame', () => {
+  /* The roll cannot live in the euler and it cannot live in a mount() local
+     either - the loop that re-applies it is a method on the engine, and the
+     slider that sets it is a module-level handler. It lives on the camera's
+     own userData, next to zoom and sensorCrop, which everything can reach. */
+  assert.match(html, /userData\.roll/, 'the roll lives on the camera');
+  const loop = html.slice(html.indexOf('const roll = Number(this.sceneCamera'), html.indexOf('const roll = Number(this.sceneCamera') + 260);
+  assert.match(loop, /rotation\.z = roll/, 'the roll is re-applied after the orbit update');
+  assert.ok(!/\.rotateZ\(/.test(loop), 'absolute, because rotateZ accumulates');
+  const rz = html.slice(html.indexOf("el.id === 'cam-rot-z'"), html.indexOf("el.id === 'cam-zoom'"));
+  assert.match(rz, /c\.userData\.roll = THREE\.MathUtils\.degToRad\(val\)/, 'the slider sets the state');
 });

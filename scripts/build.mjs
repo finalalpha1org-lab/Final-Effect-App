@@ -42,6 +42,11 @@ if (hasPublicDir) {
        server serves source files directly, so a missing entry here only shows
        up in a real deploy - which is how this was found. */
     "render-filament.js",
+    /* The Filament runtime and its wasm, in one file. It is injected by
+       render-filament.js on first use rather than tagged in index.html, so it
+       stays off the critical path - but a deploy has to ship it or that first
+       use silently falls back to two loose files that a deploy may not have. */
+    "filament-bundle.js",
     "edit-mode.js",
     "modifier-engine.js",
     "volume-atlas.js",

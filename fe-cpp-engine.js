@@ -1199,11 +1199,12 @@
         window.FE?.toast?.('Filament is not available in this build');
         return 0;
       }
-      /* The portable build has no network. Saying so is better than a download
-         that hangs on a file:// page. */
+      /* The runtime is inside filament-bundle.js, so this only fires on a
+         checkout where the bundle and render-filament.js are both absent. The
+         old text blamed the network and promised a download; neither applies. */
       if (!engine.available()) {
-        say('Filament downloads its runtime on first use, and this offline build has no network. FE Cycles and FE Eevee still work here.');
-        window.FE?.toast?.('Filament is not available offline');
+        say('Filament is not in this build. FE Cycles and FE Eevee still work.');
+        window.FE?.toast?.('Filament is not available in this build');
         return 0;
       }
       if (!canvas) return 0;
@@ -1211,7 +1212,10 @@
       if (traceCanvas) traceCanvas.hidden = true;
       canvas.hidden = false;
       if (barEl) barEl.style.width = '0%';
-      say('Starting Filament…');
+      /* No "Starting Filament…" here: the mount reports its own boot step
+         through [data-filament-status] ("creating the engine…", "swap chain…"),
+         and an unconditional line over the top hid whichever step was running -
+         which is the one thing that makes a failure diagnosable. */
 
       try {
         /* Mount once and reuse. Re-mounting on every dropdown change would
@@ -1219,6 +1223,15 @@
            new WebGL context per visit. */
         if (!this._filamentMount) {
           this.teardownFilamentPreview();
+          /* The canvas carries width=450 height=800 as attributes, and a hidden
+             canvas has no layout box, so its client size can be 0 at mount
+             time. A swap chain built on a 0-wide surface draws nothing no
+             matter what is in the scene, so the drawing buffer is set from the
+             laid-out size when there is one and from the attributes otherwise. */
+          const fitW = Math.max(1, Math.round(canvas.clientWidth || canvas.width || 450));
+          const fitH = Math.max(1, Math.round(canvas.clientHeight || canvas.height || 800));
+          canvas.width = fitW;
+          canvas.height = fitH;
           this._filamentMount = engine.mount({ canvas, viewport: canvas.parentElement });
           this._filamentMountResize = () => {
             const w = canvas.clientWidth || canvas.width;
@@ -1228,14 +1241,50 @@
           window.addEventListener('resize', this._filamentMountResize);
         }
         const mount = this._filamentMount;
-        /* The mount itself reports progress through its status callback; until
-           it has one, a still-image engine is honest about being a still. */
+        /* Wait for the engine to exist before asking it to load anything. The
+           mount returns as soon as it has started booting, and the very next
+           call used to race it - which is the "still starting" failure, on
+           every device. A rejection here is the real reason init() gave up, and
+           saying it is better than a canvas that stays black. */
+        /* The mount's own status already reads "Filament: creating the engine…"
+           and so on, through [data-filament-status]; saying "Starting Filament…"
+           over the top would hide which step it reached. */
+        try {
+          await mount.ready;
+        } catch (error) {
+          say('Filament could not start: ' + (error && error.message ? error.message : error));
+          window.FE?.toast?.('Filament could not start');
+          return 0;
+        }
+        /* The viewport and swap chain are sized inside the mount, but the
+           dialog may have been laid out after the mount started - a phone
+           rotating, a bottom sheet opening. Re-stating the size once the engine
+           exists is cheap and removes a whole class of "canvas stays empty". */
+        try {
+          const rw = Math.max(1, Math.round(canvas.clientWidth || canvas.width));
+          const rh = Math.max(1, Math.round(canvas.clientHeight || canvas.height));
+          if (canvas.width !== rw || canvas.height !== rh) {
+            canvas.width = rw;
+            canvas.height = rh;
+          }
+          mount.resize(rw, rh);
+        } catch (resizeError) {
+          console.warn('[Filament] resize after boot failed:', resizeError);
+        }
         const bytes = this.buildWorkspaceGLBForFilament();
         if (bytes) {
           say('Uploading the workspace to Filament…');
           const result = await mount.loadGltf(bytes, 'workspace.glb');
           say(`Filament · ${result.entities} drawable${result.entities === 1 ? '' : 's'} · ${canvas.width}×${canvas.height}`);
-          window.FE?.toast?.(`Filament: ${result.entities} drawable${result.entities === 1 ? '' : 's'}`);
+          /* Zero drawables is a scene with nothing Filament can shade - the
+             export skipped every object, or the workspace only held empties.
+             Saying "0 drawables" over an empty canvas leaves the user to work
+             that out. */
+          if (!result.entities) {
+            window.FE?.toast?.('Filament: the workspace exported no drawable meshes');
+          } else {
+            window.FE?.toast?.(`Filament: ${result.entities} drawable${result.entities === 1 ? '' : 's'}`);
+          }
           if (result.missing && result.missing.length) {
             window.FE?.toast?.(`${result.missing.length} external file(s) not available to Filament`);
           }
@@ -1794,6 +1843,25 @@
       this.lastFrameTick = now;
       if (!this.ready || dtMs <= 0.2 || dtMs > 400) return;
 
+      /* A finger on the model is not a verdict on the device. Orbiting, dragging
+         the transform gizmo or a slider all cost frame time the resting scene
+         does not, and the governor used to read those frames as "this device is
+         slow" and step the resolution down *while the user was working* - the
+         quality visibly dropping as they dragged. Interaction is tracked here
+         and the samples are dropped; whatever the scene does when it settles is
+         what the tier should be judged on. */
+      /* The drag flags live inside index.html's closure, so they are read
+         through the one function that publishes them. Reading them by name
+         here would evaluate to undefined and the guard would never fire - the
+         same silent-no-op shape as the `needsSelection` flag. */
+      const interacting = typeof window.FEInputBusy === 'function' ? window.FEInputBusy() : false;
+      if (interacting) {
+        /* Do not let a long drag look like a long run of good frames either:
+           the average has to resume from real measurement, not from silence. */
+        this.lastPerfUpdate = now;
+        return;
+      }
+
       this.exports.fe_perf_push_frame_ms(dtMs);
       if (now - this.lastPerfUpdate < 1200) return;
       this.lastPerfUpdate = now;
@@ -1829,9 +1897,15 @@
            recommendation of 0.85 - put a third of the detail on screen, which
            reads as "the viewport resolution is low". Below 1x is reserved for a
            device that is genuinely dropping frames. */
+        /* Auto is the default and it must look right on a phone, whose
+           devicePixelRatio is 3. Capping the starting scale at 2 meant the
+           first frame was drawn at two thirds of the screen's detail and then
+           read as blurry - and the tier's job is to keep the viewport smooth,
+           not to make it soft. Auto starts at the device ratio (up to 3) and
+           gives ground only when the frames are actually slow. */
         const ceilings = window.__feHighRefresh
           ? [1.5, 1, 1.25, 1.5]
-          : [Math.min(native, 2), 1, 1.5, Math.min(native, 3)];
+          : [Math.min(native, 3), 1, 1.5, Math.min(native, 3)];
         /* Where a tier stops giving ground. A phone that reports three device
            pixels per CSS pixel is drawing a third of the detail a 1x scale
            carries per device pixel (index 1 in the space of scales, i.e. one
@@ -1843,9 +1917,12 @@
            1x: that is the tier that trades sharpness for speed. */
         const floors = window.__feHighRefresh
           ? [1, 1, 1, 1]
-          : [Math.min(native, 1.5), 1, 1.25, Math.min(native, 2)];
-        const ceiling = Math.max(0.75, ceilings[tier] ?? Math.min(native, 2));
-        const floor = Math.min(ceiling, Math.max(0.75, floors[tier] ?? 1));
+          : [Math.min(native, 2), 1, 1.25, Math.min(native, 2)];
+        /* Never aim below one drawing-buffer pixel per CSS pixel: under that the
+           picture is a stretched screenshot rather than a sampled one, which is
+           the "low resolution" report itself. The 0.75 here was the old bottom. */
+        const ceiling = Math.max(1, ceilings[tier] ?? Math.min(native, 2));
+        const floor = Math.min(ceiling, Math.max(1, floors[tier] ?? 1));
         const curPr = eng.r.getPixelRatio();
         const nowMs = performance.now();
         const settledFor = nowMs - (this._dprSettledAt || 0);
@@ -1866,7 +1943,15 @@
           this._dprFalls = (this._dprFalls || 0) + 1;
           goal = this._dprFalls === 1 && avgMs > 60 ? floor : Math.max(floor, curPr - (avgMs > 60 ? 0.5 : 0.25));
         } else if (avgMs > 55 && settledFor > 4000) {
-          goal = Math.max(0.75, curPr - 0.25);      /* unusable: go past the floor */
+          /* Unusable frame times: give ground past the tier's floor, but never
+             below one drawing-buffer pixel per CSS pixel. 0.75 was the old
+             hard bottom, and on a phone that reports three device pixels per
+             CSS pixel it is a quarter of the screen's detail - which is exactly
+             what "the viewport resolution is very low" looks like. One per CSS
+             pixel is already a third on such a display; below that the picture
+             is stretched, not sampled, and a slow device is better served by
+             dropping TAA and shadow size than by blurring. */
+          goal = Math.max(1, curPr - 0.25);
         } else if (avgMs > 0 && avgMs < 24 && settledFor > 3000) {
           goal = Math.min(native, ceiling, curPr + 0.25);   /* headroom: climb */
         }
@@ -2508,6 +2593,27 @@
     /* 8. Register PWA Service Worker cleanly (only on http/https production-compatible origins) */
     if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
       navigator.serviceWorker.register('./sw.js').catch(() => {});
+
+      /* A tab that has been open since before a fix is still running the
+         scripts it parsed, and no cache header can reach it: the code is
+         already executing. That is how a real fix looks like it did nothing.
+         Read the worker's version (unconditionally, straight from the network)
+         and compare it with the one this page booted with; if they differ,
+         reload once. The guard is per-tab, so a worker that is mid-upgrade
+         cannot start a reload loop. */
+      const SHIPPED_VERSION = 'final-effect-cpp-v100';
+      fetch('./sw.js', { cache: 'no-store' })
+        .then((response) => (response.ok ? response.text() : ''))
+        .then((text) => {
+          const match = text.match(/CACHE_NAME\s*=\s*'([^']+)'/);
+          if (!match || match[1] === SHIPPED_VERSION) return;
+          let reloaded = false;
+          try { reloaded = sessionStorage.getItem('fe-version-reload') === match[1]; } catch (_) {}
+          if (reloaded) return;
+          try { sessionStorage.setItem('fe-version-reload', match[1]); } catch (_) {}
+          location.reload();
+        })
+        .catch(() => {});
     }
   }
 

@@ -1,4 +1,5 @@
 import http from "node:http";
+import { gzipSync } from "node:zlib";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -119,12 +120,37 @@ const server = http.createServer((req, res) => {
   const contentType = MIME_TYPES[ext] || "application/octet-stream";
   const body = readFileSync(filePath);
 
+  /* The page is ~2.7 MB uncompressed - one 660 KB index.html, twenty-eight
+     scripts and the kernel - and over a phone connection that is most of the
+     wait before the first frame. Text and wasm are the parts that compress,
+     and they compress by about 3x. A phone testing this over 4G was waiting on
+     bytes the server could have sent in a third of the space.
+
+     Only the types below: an already-compressed .png or .wasm-parcel gains
+     nothing, and the standalone HTML is a download, not a page. */
+  const COMPRESSIBLE = new Set([
+    ".html", ".js", ".mjs", ".css", ".json", ".webmanifest",
+    ".svg", ".txt", ".wasm",
+  ]);
+  const accepts = String(req.headers["accept-encoding"] || "");
+  let payload = body;
+  let encoding = null;
+  if (COMPRESSIBLE.has(ext) && accepts.includes("gzip") && body.byteLength > 1024) {
+    payload = gzipSync(body, { level: 6 });
+    encoding = "gzip";
+  }
+
   const headers = {
     "Content-Type": contentType,
-    "Content-Length": body.byteLength,
+    "Content-Length": payload.byteLength,
     "Access-Control-Allow-Origin": "*",
     "Cache-Control": "no-cache",
   };
+  if (encoding) {
+    headers["Content-Encoding"] = encoding;
+    /* Caches need to know the body varies by what the client asked for. */
+    headers["Vary"] = "Accept-Encoding";
+  }
   if (forceDownloadName) {
     headers["Content-Disposition"] = `attachment; filename="${forceDownloadName}"`;
   }
@@ -133,7 +159,7 @@ const server = http.createServer((req, res) => {
     res.end();
     return;
   }
-  res.end(body);
+  res.end(payload);
 });
 
 /* Only listen when this file is the program being run: the tests import it to

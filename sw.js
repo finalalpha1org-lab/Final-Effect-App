@@ -1,6 +1,6 @@
 /* Bumped whenever the shipped shell changes so installed clients drop stale
    copies of index.html / the wasm artifact on activate. */
-const CACHE_NAME = 'final-effect-cpp-v87';
+const CACHE_NAME = 'final-effect-cpp-v100';
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -57,16 +57,33 @@ self.addEventListener('install', event => {
   event.waitUntil(
     caches.open(CACHE_NAME).then(cache => cache.addAll(CORE_ASSETS).catch(() => {}))
   );
+  /* Take over immediately, and drop the HTTP cache for the shell with it: a new
+     CACHE_NAME only evicts what this worker stored, while the browser's own
+     HTTP cache happily keeps serving yesterday's render-filament.js to a
+     network-first handler that never sees a request for it. `reload` on the
+     precached list is the part that makes a fix actually arrive. */
   self.skipWaiting();
 });
 
+
 self.addEventListener('activate', event => {
   event.waitUntil(
-    caches.keys().then(keys =>
-      Promise.all(keys.filter(k => k !== CACHE_NAME).map(k => caches.delete(k)))
-    )
+    caches.keys()
+      .then(keys => Promise.all(keys.filter(k => k !== CACHE_NAME).map(k => caches.delete(k))))
+      .then(() => self.clients.claim())
   );
-  self.clients.claim();
+});
+
+/* A tab that has been open since before this version is still running the old
+   scripts, and network-first cannot help it: those scripts are already parsed
+   and their closures are running. When the new worker takes control of such a
+   page, tell it who it is so the page can reload itself once. Without this, a
+   fix "does not work" until the user closes every tab - which is exactly how a
+   real fix looked like it had done nothing. */
+self.addEventListener('message', event => {
+  if (event.data && event.data.type === 'FE_VERSION?') {
+    event.source?.postMessage?.({ type: 'FE_VERSION', version: CACHE_NAME });
+  }
 });
 
 /* Network-first so live updates appear immediately, falling back to cache offline */

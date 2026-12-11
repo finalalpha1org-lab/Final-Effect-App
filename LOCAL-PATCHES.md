@@ -1298,3 +1298,471 @@ boot banner catching the error and putting it on screen.
 The lookup is guarded now. A control a studio does not have is allowed to be
 absent; it is not allowed to be assumed. `tests/filament-engine.test.mjs`
 asserts the assignment sits inside the guard, not before it.
+
+## Local feature: the two Edit Mode settings the UI never reached
+
+(`index.html`, `edit-mode.js`, `docs/EDIT-MODE.md`)
+
+The audit that came before this: 45 tools in the edit sheet, all 45 reaching a
+real kernel command or a real drag path, 126 `fe_edit_*` exports behind them.
+The tools were not the gap. Two kernel settings with no control were:
+
+1. **`fe_edit_set_pivot`** — rotate and scale always turned about the median of
+   the selection, because nothing ever called it. Mode 0 (median) and mode 1
+   (3D cursor) both work.
+2. **`fe_edit_set_display_angle`** — the threshold that decides which
+   near-coplanar edges are drawn at all, fixed at the kernel's default 34°.
+
+Both are in the sheet's settings row now (Pivot select, "Edges ≥" slider) and
+both are applied on entry, so a session does not depend on touching them first.
+
+**Mode 2 is deliberately not offered.** `fe_edit_set_pivot` accepts it and
+`pivotPoint()` does not implement it — it falls through to the median. Measured
+over a cube scaled 2× about a cursor parked at (5,0,0): median and "individual"
+give the identical x range (−2…2) while cursor gives (−7…0). A third option that
+silently does the first option's job is exactly the kind of control this mode is
+meant not to carry.
+
+**What was measured:**
+
+- Display angle really bites, on a folded pair of triangles: 0–20° draws 5 edges
+  (the fold reads as one face), 45–180° draws 4 (the crease is drawn).
+- The cursor pivot reads the app's own `FE.engines.core.cursor3d.position`, not
+  a second copy, so the pivot and the cursor on screen cannot disagree.
+- `FEEditMode.setPivot()` / `setDisplayAngle()` expose both to a shortcut or a
+  test without the DOM, and clamp to the ranges the kernel takes (0–180°).
+- `tests/edit-mode-bridge.test.mjs` gained four tests: the two modes give
+  different geometry, mode 2 falls back to 0, the angle changes the drawn edge
+  count, and the controls exist and are wired. The harness gained the
+  `cursor3d` the app really has — without it the pivot test could not tell the
+  modes apart.
+- 686 tests pass.
+
+### Local fix: the preview server sent the page uncompressed
+
+The preview server wrote every byte of every file, so a phone opening the app
+downloaded about 2.3 MB before the first frame: a 660 KB `index.html`,
+twenty-eight scripts, and a 500 KB kernel. That is the whole reason a preview
+felt like it "did not work" on a mobile connection — nothing was broken, the
+bytes were simply never compressed.
+
+Text and wasm now go through `gzip` when the browser says it accepts it, and
+only those types: a `.png` or the binary volume library gains nothing and must
+arrive byte-for-byte. Responses carry `Vary: Accept-Encoding` so a cache cannot
+hand a gzipped body to a client that never asked.
+
+Measured through the running server:
+
+| file | raw | gzip |
+| --- | --- | --- |
+| `index.html` | 535 KB | 124 KB |
+| `vendor/three/three.min.js` | 589 KB | 146 KB |
+| `fe_core_engine.wasm` | 499 KB | 190 KB |
+| whole page | 2.31 MB | 0.66 MB |
+
+Three tests in `tests/preview-staleness.test.mjs` hold it: a client that asks
+gets gzip and a body under half the size, a client that asks for `br` alone
+still gets the whole page, and an already-compressed asset is never re-encoded.
+689 tests pass.
+
+### Local fix: the Edit Mode panel, reported from a phone
+
+Three separate faults, one of them a plain typo with a large effect.
+
+**The rows were sliced into each other.** The rule that stops a sheet's rows
+being squeezed was written as `#edit-sheet-head`, but the element it names
+carries the class only and an id of `edit-category-bar`. No element ever had
+that id, so `flex: none` never applied, and the category row, the mode row and
+the tool row were all shrinkable items in a 250px-tall flex column. They
+compressed until every label was cut in half and the rows sat on top of one
+another. The selector is a class now, every direct child of the sheet is
+`flex: none`, and the sheet's height goes to a new `#edit-sheet-body` that
+scrolls inside it. The grip and the category row are fixed rows above that
+body, so they no longer compete for `top: 0` as sticky elements.
+
+**The panel could not be adjusted.** Two reasons. The ceiling was 34% of the
+screen while the sheet's own stylesheet cap was 280px, so there was almost no
+distance between "resting" and "full" and the handle appeared dead. It is 62%
+now, and `ceilingFor` always adds 90px of travel above whatever was measured.
+The second reason was worse: the drag clamped at `natural`, so pulling the
+handle *down* moved the handle and not the panel. A new `floorFor` gives capped
+sheets a floor to pull down to, so the panel can be got out of the way over the
+model without being closed.
+
+**The controls sat there for tools they do nothing for.** The axis row was on
+screen for every tool - Fill, Subdivide, Delete - and the pivot row for
+everything too. The axis row now appears only for the six tools whose result
+depends on a locked axis (`move`, `rotate`, `scale`, `shear`, `bend`, `align`),
+and the pivot row only for transforms and Extrude. The pivot row itself was one
+line of five items, about 380px of demand in a 320px panel, which is why the
+angle's `34°` readout was clipped off the right edge; it is a two-line grid now.
+
+**The tools had no order.** They still render from `TOOLS`, but `TOOL_GROUPS`
+names what belongs beside what - picking / growing / shaping, moving / deforming
+/ aligning, creating / cutting / joining / removing, fixing normals / shading /
+marking - and a hairline separates the groups. A tool missing from the groups
+still renders at the end, so adding one can never make it disappear. A test
+asserts the two lists are exactly each other: no tool ungrouped, no group
+naming a tool that does not exist.
+
+693 tests pass. Twelve of them are new: the dead selector cannot come back, the
+sheet's children cannot be squeezed, the handle has a floor and a ceiling that
+differ by a real distance, the settings rows follow the tool, and the two tool
+lists match.
+
+### Local fix: the pivot row could not be hidden, and the tools ran off the edge
+
+**An id selector beat the hidden attribute.** The pivot / edge-angle row was
+given `#edit-pivot-row { display: grid }`. That is more specific than
+`.edit-sheet-row[hidden] { display: none }`, so the row was on screen for every
+tool no matter what the bridge set `row.hidden` to - which is why the report
+after the last fix still showed Pivot and "Edges ≥" with Select chosen. The row
+now has its own `#edit-pivot-row[hidden] { display: none }`, and a test walks
+every row the bridge hides and fails if an id-based `display` rule has no
+`[hidden]` rule to match it.
+
+**Three quarters of the tools were off screen.** The tool row was a `nowrap`
+strip with `overflow-x: auto`. On a phone that showed four of the twelve Select
+tools and hid the rest behind a sideways scroll nobody discovers - so the groups
+added last time were invisible, which is why there still appeared to be "no
+order". It is `grid-template-columns: repeat(auto-fill, minmax(96px, 1fr))` now:
+the whole category is on screen, group separators span the row as a hairline,
+and labels clip instead of pushing a button out of its column.
+
+### Local fix: the viewport was drawing at a fraction of the screen
+
+Two separate ceilings, both of them below what a phone can show.
+
+The governor's Auto tier started at `Math.min(native, 2)` while a phone reports
+`devicePixelRatio` 3 - two thirds of the detail before the first frame was even
+timed. Auto starts at the device ratio now (still capped at 3).
+
+Worse was the bottom. The emergency descent went to `Math.max(0.75, ...)`, and
+`0.75` drawing-buffer pixels per CSS pixel on a three-pixel display is a quarter
+of the screen's detail: a stretched screenshot, not a sampled picture. Nothing
+aims below `1` any more - ceiling, floor and the descent all clamp at one pixel
+per CSS pixel. A device that is genuinely too slow keeps its TAA and shadow
+reductions, which are the cheap levers; blurring the whole viewport is not.
+
+Measured tiers after the change, for a phone reporting 3:
+
+| tier | before | after |
+| --- | --- | --- |
+| Auto | 2x, descending to 0.75x | **3x**, floor 2x |
+| Medium | 1.5x, floor 1.25x | unchanged |
+| Low | 1x | unchanged |
+
+695 tests pass. Three are new: the phone floor, the pivot row's hidden rule, and
+the tool grid.
+
+### Local fix: the mode row was crushed, and a tool outlived its category
+
+**The Vertices / Edges / Faces row was unreachable.** The previous fix stopped
+the *sheet's* children being squeezed; the body's were still free to shrink, and
+`#edit-sheet-body` is itself a flex column. The rule that decides the damage is
+subtle: a flex item whose own `overflow` is not `visible` gets an automatic
+minimum size of **zero**, not `auto`. The mode row sets `overflow-x: auto`, so
+it was allowed to collapse to nothing and its three buttons spilled over the row
+below instead of the body scrolling - which is exactly the sliced, unpressable
+strip in the report. `#edit-sheet-body > * { flex: none }`.
+
+**The tools are smaller and the panel scrolls.** Cell `min-width` 96px → 74px,
+button height 38px → 30px, label 11.5px → 10.5px, icons 18px → 14px. On a
+360px phone that is four cells per row instead of three, and the user asked for
+smaller and scrollable rather than fewer.
+
+**A tool outlived its category.** Switching category set `state.category` and
+re-rendered, but left `state.tool` naming a tool from the *previous* category.
+Coming back to Select with Transform's Sphere still "active" showed Sphere's
+Factor slider and the proportional row under the Select tools, and left every
+button in the row drawn unselected because none of them matched. The category
+switch clears the tool first. `BY_ID.get(null)` is a Map miss, so nothing
+downstream has to change.
+
+697 tests pass.
+
+### Local fix: Filament could not start, and now carries its own runtime
+
+**Why it never started.** The studio, the canvas, the routing and the select were
+all wired correctly. The engine threw before it drew a frame, because an
+Emscripten build is two objects and this loader treated it as one.
+
+`filament.js` defines `Filament`, a factory. Awaiting that factory gives you the
+*module*: `RawEngine`, `EntityManager`, and the enums (`Camera$Fov`,
+`LightManager$Type`, `VertexAttribute`). But `Engine.create`, `View.setViewport`
+and the rest of the sugar the viewer calls are attached to the **factory
+function**, not to the module, by `loadClassExtensions()` — and the official
+entry point runs that only after merging the two. The loader called the factory,
+checked `mod.Engine`, found it (it is real), and then called
+`Filament.Engine.create(canvas)` — which was `undefined`. The await threw, the
+status line said "Filament failed", and the canvas stayed empty.
+
+`Engine.create` is the assertion that catches this, and it is now the first line
+of the bundle: `typeof module.Engine.create === 'function'`.
+
+**One file, no network.** `filament-bundle.js` (5.4 MB, gzips to 2.5 MB) carries
+the glue and the wasm together — the wasm base64-encoded, byte-identical to
+`vendor/filament/filament.wasm` (a test asserts the comparison). Selecting
+Filament no longer waits on a 3.5 MB download, and it works on an offline page
+and in the portable build, which the old code refused to do by design.
+
+It is **not** a `<script>` tag in `index.html`: a 5.4 MB file paid by every
+visit, including the ones that never open Filament, is the wrong trade. It is
+injected on first use and falls back to the two loose files if it is missing.
+
+Loose `vendor/filament/*` stays as the license-carrying original the bundle is
+built from.
+
+700 tests pass, three of them new: the real runtime loads with `Engine.create`
+attached, the bundle's bytes match the vendored wasm, and the bundle is lifted
+out of the critical path but still shipped by the build.
+
+### Local fix: "still starting" — the mount was not awaited
+
+The message the user saw, verbatim, was the clue: *"failed (still starting)"*.
+That string is `throw new Error('Filament is still starting.')` in `loadGltf`,
+and it fired on every device.
+
+`mount()` started `init()` and returned immediately, so the dialog's very next
+line called `loadGltf` while `state.loader` was still null. `init()` sets the
+loader near its end, after `Engine.create`, the swap chain, the renderer, the
+scene, the view, the camera and the light — so the caller was racing an
+eight-step boot and losing every time. The canvas stayed black and the progress
+line never said why.
+
+- `mount()` now returns `ready`, the promise `init()` already produced.
+- `loadGltf` awaits it instead of throwing.
+- The dialog awaits `mount.ready` and reports a rejection through `say()`, so
+  the *actual* reason reaches the progress line.
+- Failures also write to `[data-filament-status]`. The mount only ever wrote to
+  the `.empty` card, which exists in the Filament studio route and **not** in
+  the render dialog — so a failure in the dialog had nowhere to land.
+
+The whole boot chain is verified against the real runtime in the test file:
+`Engine.create`, `createSwapChain`, `createRenderer`, `createScene`,
+`createView`, `EntityManager.get`, `createCamera`, `setProjectionFov`,
+`LightManager.Builder` + `build`, and `createAssetLoader` — including that
+`createAssetLoader` needs `gltfio$UbershaderProvider` and `gltfio$AssetLoader`,
+both of which the bundle carries.
+
+703 tests pass.
+
+### Local fix: the tab was running last week's code
+
+The "still starting" fix shipped, and the user reloaded and saw the same
+message. It was not in `render-filament.js` any more — `grep` for it in the
+served file returns nothing. The tab had been open since before the fix, and an
+open tab keeps running the scripts it parsed. No response header reaches that:
+network-first, `no-store`, a new `CACHE_NAME` — all of them control what a
+*future* document download gets, and none of them touch closures that are
+already executing. This is the worst kind of bug to chase, because every
+deployment check says the fix is live.
+
+The page now reads `sw.js` with `cache: 'no-store'`, compares the `CACHE_NAME`
+in it against the `SHIPPED_VERSION` it booted with, and reloads itself once if
+they differ. The guard is per-tab in `sessionStorage`, so a worker mid-upgrade
+cannot start a reload loop.
+
+A test pins the two strings together. They are two copies of one fact, and if
+they drift the check silently never fires — which has the same symptom as the
+bug it exists to prevent.
+
+The bundle question, answered exactly: the glue is **1228 of 1228 lines**
+present inside `filament-bundle.js`, and the wasm decodes **byte-identical** to
+`vendor/filament/filament.wasm` (3,562,806 bytes, compared in a test).
+
+704 tests pass.
+
+## Filament drew nothing because the View had no viewport
+
+The engine booted, the glTF loader returned entities, and the canvas stayed
+blank. Not the loader: a Filament `View` has no viewport until one is assigned,
+and an unset viewport is `0x0`, so every frame was rendered into an empty
+rectangle. `setViewport` was only ever called inside `resize()`, which runs on a
+window resize - so the first paint, and every paint after it until the phone was
+rotated, went nowhere.
+
+`init()` now sizes the drawing buffer from the laid-out canvas at the device
+pixel ratio, sets the viewport, and rebuilds the projection for the real aspect
+ratio, all before `loop()` starts. The official web example does the same thing
+in its constructor.
+
+Three related defects on that path:
+
+- `loadResources` is asynchronous and takes an `onDone`. It was called and the
+  return value dropped, so the promise resolved before a texture had been
+  decoded. Awaited now, with an 8s cap for a glTF that carries no textures.
+- `SwapChain` has no methods at all in the JS bindings - not even `resize`. Its
+  surface is the canvas it was created from, so the canvas is what gets sized;
+  `swapChain.resize?.(...)` was dead code.
+- A boot reported "Starting Filament..." and then either a count or a failure.
+  It now reports the step it reached, so the next failure names itself.
+
+## The picture got worse while manipulating
+
+Temporal AA. `blend` is the fraction of the new frame per frame, so the resting
+`0.12` makes every frame 88% the previous one. That is right for a still scene
+and wrong during a drag: the image trails its own position by several frames,
+which reads as the picture losing detail the moment a finger touches it.
+
+The pass takes a per-frame interactive flag now and drops its accumulation to
+`0.5` while a gesture is in progress; it still runs, so edges are still sampled
+at the jittered positions.
+
+The performance governor had the matching bug: it fed every frame to the kernel,
+including the ones a drag produced, so a gesture looked like a slow device and
+the resolution stepped down mid-drag. It ignores those frames now.
+
+Both read `window.FEInputBusy`. The first attempt read `isGizmoDragging` and
+`isTransformSliderInteracting` by name from another module - they are declared
+inside `index.html`'s closure, so that evaluates to `undefined` and the guard
+never fires. Same shape as the `needsSelection` bug below: a flag that looks
+wired and is not.
+
+## Flags that no one read
+
+`needsSelection` was declared on ~20 Edit Mode tools and read nowhere. Pressing
+one with nothing selected ran a kernel call that returned 0, pushed no undo
+entry, and said nothing - indistinguishable from a broken button, which is what
+"some of the tools do not work" was. `runTool()` checks it before touching the
+kernel and names the tool in the toast.
+
+## Annotate
+
+`pick3DAnnotationPoint` read `eng?.renderer?.domElement`; the engine exposes its
+renderer as `r`. The lookup returned `undefined` on the function's second line,
+so every stroke was discarded silently. The rest of the pipeline - the pointer
+capture, the `CatmullRomCurve3`, the `TubeGeometry` mesh - was intact.
+
+## The camera header pushed its own close button off the screen
+
+A flex row with `justify-content: space-between`, and every child claiming its
+full text width: "Camera Settings", the pill reading "Camera 1 (Main) ·
+Perspective", and a "🎥 View as Camera" button. The close button was the last
+item with `margin-left: auto`, so it was the one that left the row - on a 360 px
+phone it sat past the right edge entirely.
+
+Two columns now: `minmax(0, 1fr) auto`. The title column truncates, the actions
+column never shrinks, and the close button has a fixed 30x30 target. The text is
+shorter as well as smaller - the heading is "Camera" with the name as a sub-line,
+the lens reads "Persp." with the full word in `title`, and under 430 px the
+toggle drops its label and keeps the icon, which is what returns the close
+button's width.
+
+The toggle used to write `textContent` in both branches, which would have
+flattened the icon and label spans into one string the first time it was
+pressed; both branches go through `setCameraViewButton()` now, which touches the
+label and keeps `aria-pressed` in step.
+
+## Icons were emoji because the hydration pass could not reach the template
+
+`fe-icons.js` was loaded and correct, and 35 glyphs still sat inside the studio
+screen. The reason is structural: the whole screen is a `<template>`, and a
+template's content is a detached `DocumentFragment` - `document.body` does not
+contain it, so `createTreeWalker(root, SHOW_TEXT)` never walked those nodes. The
+clone that reaches the page copies whatever the fragment held at parse time, so
+the toolbar and the sheets inside it kept their glyphs permanently.
+
+The studio toolbar had a second, independent problem: it was built from a table
+of emoji (`['add', '➕', 'Add 3D']`) and interpolated the glyph straight into the
+button's markup, so there was no placeholder for a later pass to fill even if
+the pass had got there.
+
+Fixes: `FEIcons.hydrateTemplates()` fills the fragments at the source, before
+any clone is made; `buildStudio` also hydrates the clone, for the placeholders
+the build writes into it at runtime; the toolbar and the recents card name an
+icon instead of carrying a glyph. In the shell, headings, action rows,
+environment presets and close buttons are `<i class="ico" data-ico>` now. The
+`<option>` labels are plain text: an SVG cannot live inside an option, and a
+glyph there is the one piece of the UI that stays a font.
+
+## Pan and Tilt banked the camera
+
+The scene camera used the default XYZ Euler order while Pan writes `rotation.y`
+and Tilt writes `rotation.x`. In XYZ, a pitch applied after a yaw rotates about
+an axis that is no longer the world's up - the horizon tilts, which is the "it
+leans to one angle" report. `YXZ` is the order a camera wants; every camera that
+becomes the scene camera keeps it.
+
+## Autofocus was a one-way switch that fought the sliders
+
+"Autofocus Active Target" set the checkbox and called `triggerAutofocus()`. From
+then on the per-frame aim re-aimed the camera at the focus target, so moving Pan
+or Tilt was overwritten on the next tick - the two controls appeared to move the
+camera the wrong way. It is a toggle now, the sheet's checkbox keeps it in step,
+and touching Pan, Tilt or Rotation releases the lock.
+
+## Depth of field was a CSS filter on the canvas
+
+`blur(px)` in the element's `filter` has no depth information, so the subject
+and the background were softened by the same amount: the control either did
+nothing visible or made the whole viewport mushy. It runs in the temporal pass
+now, which already has the depth texture - a view-space distance per pixel
+against the focal distance gives a circle of confusion, and the blur radius
+follows it. Two consequences worth knowing: the pass has to run whenever the
+effect is on, even with TAA off (a high-refresh display turns TAA off by
+default, and that used to take depth of field with it), and the hidden second
+enable switch is gone.
+
+## Pan/Tilt: orbit the camera, don't write the rotation
+
+The Pan and Tilt sliders wrote `camera.rotation.y` and `camera.rotation.x`, and
+the value was correct at the moment it was written. It was gone one frame later:
+`OrbitControls.update()` runs every tick and finishes by aiming the camera at its
+target with `lookAt`, which rewrites the entire rotation. The slider then read the
+value back, saw the old number, and snapped to it — the view jumped and the number
+disagreed with the picture. It looked like the sliders were mislabelled, or like
+the camera had rolled, and neither was true.
+
+Rotation order was a red herring. YXZ was already correct and Euler `z` stayed at
+0 through every pan and tilt. The real fault was ownership: two things claimed the
+camera's orientation each frame, and the controls won.
+
+Pan and Tilt are now orbit moves (`orbitSceneCameraTo`): the camera travels on a
+sphere around `sceneCameraTarget` and is aimed at it, which is the same model
+OrbitControls keeps, so `update()` agrees instead of undoing it. Pan 0 is the
+straight-on view and Tilt 0 is level with the target; the whole 360° of yaw is
+reachable, because the camera starts at pan −135 and a −90..90 slider could not
+even display that. Rotation X and Y are the same two axes and orbit the same way,
+and the readback (`sceneCameraYawPitch`) derives both numbers from the camera's
+position instead of the euler, wrapped into −180..180 — `atan2` reports the
+starting view as 225 rather than −135.
+
+Roll is the one value that cannot live in the euler, so it does not: `sceneCameraRoll`
+holds it and the render loop re-applies it with `rotateZ` right after the orbit
+update, which is also the only place it survives `lookAt`.
+
+`tests/camera-orbit.test.mjs` runs the real maths against the real three.js. It
+asserts both halves: an orbit survives `update()`, and the old rotation write does
+not. The second test is deliberately failing-by-design evidence — if it ever
+passes, the controls model changed and this code should be revisited.
+
+## The roll was declared where three of its readers could not see it
+
+The Pan/Tilt orbit fix shipped with a crash. `sceneCameraRoll` was declared
+inside `mount()` with `let`, and read from three places outside it: the frame
+loop in `resume()`, `syncCameraSlidersFromScene()`, and the camera-sheet slider
+handler. None of those are nested in `mount()`, so the read threw
+`ReferenceError: Can't find variable: sceneCameraRoll` and the app failed on load.
+
+Every check passed on the way in. Each script parsed, `new Function()` on the
+source succeeded, the string assertions in the camera tests matched, and 725
+tests were green. Parsing answers "is this valid JavaScript"; it does not answer
+"does every name resolve". Those are different questions and only one of them
+was being asked.
+
+The roll now lives on the camera's own `userData`, beside `zoom` and
+`sensorCrop`, which this codebase already treats as per-camera state. Nothing
+outside `mount()` needs a closure variable, so nothing can be out of reach. It is
+also set absolutely (`rotation.z = roll`), never with `rotateZ`, which accumulates
+and would double the angle if it ran twice in one frame.
+
+`tests/plain-script-runtime.test.mjs` is the guard. It runs the real frame loop
+and the real slider handler in a real `vm` with the real three.js, so an
+unresolved name throws there the way it threw in the browser. Run against the
+broken commit, two of its three tests fail; that check is the point of the file.
+
+One subtlety the first attempt missed: assigning to an undeclared name does not
+throw in sloppy mode, it creates a global. Only reading one throws. A test that
+exercises the slider (which writes the roll) can never catch this; it has to run
+the loop that reads it.
