@@ -713,6 +713,42 @@
 			//
 
 
+			/* The touch handlers further down were written for touchstart/touchmove,
+			   where the browser hands you an event.touches list. The listeners that
+			   are actually bound are pointer listeners, and a PointerEvent has no
+			   touches property at all - so every one of those handlers read
+			   undefined, threw or bailed, and a finger on the viewport did nothing
+			   on any phone. This keeps the fingers that are down in the shape those
+			   handlers expect, which is a much smaller change than rewriting them. */
+			const activeTouches = new Map();
+
+			function pointerPoints() {
+
+				return Array.from( activeTouches.values() ).map( ( t ) => ( {
+					pageX: t.pageX, pageY: t.pageY, clientX: t.clientX, clientY: t.clientY,
+					identifier: t.identifier
+				} ) );
+
+			}
+
+			function touchSynthetic( event ) {
+
+				event.touches = pointerPoints();
+				event.changedTouches = event.touches;
+				return event;
+
+			}
+
+			function rememberTouch( event ) {
+
+				activeTouches.set( event.pointerId, {
+					pageX: event.pageX, pageY: event.pageY,
+					clientX: event.clientX, clientY: event.clientY,
+					identifier: event.pointerId
+				} );
+
+			}
+
 			function onPointerDown( event ) {
 
 				if ( scope.enabled === false ) return;
@@ -723,7 +759,11 @@
 					case 'pen':
 						onMouseDown( event );
 						break;
-        // TODO touch
+
+					case 'touch':
+						rememberTouch( event );
+						onTouchStart( touchSynthetic( event ) );
+						break;
 
 				}
 
@@ -739,7 +779,11 @@
 					case 'pen':
 						onMouseMove( event );
 						break;
-        // TODO touch
+
+					case 'touch':
+						if ( activeTouches.has( event.pointerId ) ) rememberTouch( event );
+						onTouchMove( touchSynthetic( event ) );
+						break;
 
 				}
 
@@ -753,7 +797,16 @@
 					case 'pen':
 						onMouseUp( event );
 						break;
-        // TODO touch
+
+					case 'touch': {
+						/* Remove the finger first. Remembering it and then deleting it
+					   meant onTouchEnd saw one finger too many, so lifting one of
+					   two looked like the whole gesture ending and the finger that
+					   stayed down was ignored. */
+						activeTouches.delete( event.pointerId );
+						onTouchEnd( touchSynthetic( event ) );
+						break;
+					}
 
 				}
 
@@ -956,6 +1009,13 @@
 
 				if ( state !== STATE.NONE ) {
 
+					/* The mouse path binds these inside onMouseDown; this path never
+					   did, so a touch set the state and then nothing was ever told
+					   about the finger moving. That is why the viewport could not be
+					   navigated by touch at all, on any device. */
+					scope.domElement.ownerDocument.addEventListener( 'pointermove', onPointerMove );
+					scope.domElement.ownerDocument.addEventListener( 'pointerup', onPointerUp );
+
 					scope.dispatchEvent( _startEvent );
 
 				}
@@ -1026,6 +1086,34 @@
 
 				if ( scope.enabled === false ) return;
 				handleTouchEnd( event );
+
+				/* Lifting one finger of a pinch must not end the gesture: the finger
+				   that is still down should carry on panning or rotating. Only the
+				   last finger up ends it, which also releases the document
+				   listeners the touch start added. */
+				if ( activeTouches.size > 0 ) {
+
+					const remaining = pointerPoints();
+
+					if ( remaining.length === 1 ) {
+
+						event.touches = remaining;
+						if ( scope.enableRotate ) {
+							handleTouchStartRotate( event );
+							state = STATE.TOUCH_ROTATE;
+						} else if ( scope.enablePan ) {
+							handleTouchStartPan( event );
+							state = STATE.TOUCH_PAN;
+						}
+
+					}
+
+					return;
+
+				}
+
+				scope.domElement.ownerDocument.removeEventListener( 'pointermove', onPointerMove );
+				scope.domElement.ownerDocument.removeEventListener( 'pointerup', onPointerUp );
 				scope.dispatchEvent( _endEvent );
 				state = STATE.NONE;
 

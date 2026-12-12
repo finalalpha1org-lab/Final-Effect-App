@@ -1795,3 +1795,33 @@ it through `iconName()`, and a test asserts that every such glyph resolves.
 `tests/nav-tools.test.mjs` fires real pointer events at the real callbacks with a
 real camera and asserts the view moves. Run against the previous code, four of
 its eight tests fail.
+
+## Touch navigation of the viewport was never wired up
+
+The viewport could not be panned, orbited or pinched on a phone. Touching it did
+nothing, on every device, and it had been that way for as long as the file had
+been vendored.
+
+The OrbitControls in `vendor/three` binds pointer listeners, and its pointer
+handlers dispatched on `pointerType` with cases for `'mouse'` and `'pen'` only -
+the touch branch was a literal `// TODO touch`. A finger on the canvas returned
+without touching any state.
+
+Two things were wrong, and fixing only the first would not have been enough:
+
+1. `pointerType: 'touch'` was not routed to the touch handlers at all.
+2. The code that attaches the `pointermove`/`pointerup` listeners lived inside
+   `onMouseDown`. The touch handlers set the state and then nobody ever told them
+   the finger had moved, so even a routed touch gesture produced a single frame
+   and stopped.
+
+There is now a small map of fingers that are down, kept in the shape the existing
+touch handlers expect (`event.touches`), because a PointerEvent has no such list.
+One finger orbits, two pinch. Lifting one finger of a pinch hands the gesture to
+the finger still down instead of ending it, and the last finger up removes the
+document listeners - otherwise every gesture would stack another pair on top.
+
+`tests/orbit-touch.test.mjs` drives the real vendored controls with real
+PointerEvents against a fake document that records listeners. Against the old
+file, five of its six tests fail; the sixth asserts the mouse path still works,
+which it does.
