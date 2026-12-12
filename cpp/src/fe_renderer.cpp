@@ -8,7 +8,11 @@ constexpr uint32_t kMaxMaterials  = 256;
 constexpr uint32_t kMaxTriangles  = 49152;
 constexpr uint32_t kMaxBvhNodes   = kMaxTriangles * 2;
 constexpr uint32_t kMaxLights     = 4;
-constexpr uint32_t kMaxPathPixels = 1280 * 1280; /* Covers 1280x720, 720x1280, 1080x1080 */
+/* 3840 * 2160 - a true 4K frame - is 8.3 M pixels and 198 MB at 25 bytes each,
+   which is under the 256 MB a single wasm memory grow may ask for. The old cap
+   of 1280*1280 was chosen when the panel could only ask for 720p; it is the
+   reason a 4K export silently came back as a 1152x648 render. */
+constexpr uint32_t kMaxPathPixels = 3840u * 2160u;
 constexpr uint32_t kMaxBloomDim   = 320 * 320;
 
 struct MaterialPBR {
@@ -111,12 +115,38 @@ static uint8_t*     g_albedo8 = nullptr;
 static uint32_t     g_target_pixels = 0;
 constexpr uint32_t  kTargetBytesPerPixel = 25u;
 
+/* The heap mark taken immediately before the render targets were allocated.
+   The renderer owns the region above it: nothing else is allowed to allocate
+   between the mark and the rewind, and a frame that asks for more pixels than
+   the last one returns the old block instead of leaving it behind. */
+static uint32_t g_render_heap_mark = 0;
+static bool     g_render_heap_marked = false;
+
 static bool ensure_render_targets(uint32_t pixels) {
   if (g_accum_rgb != nullptr && g_target_pixels >= pixels) return true;
   if (pixels == 0 || pixels > kMaxPathPixels) return false;
+  /* A bigger frame: give back the block the last frame used. Without this the
+     bump allocator keeps it, and going 720p -> 4K costs 22 MB + 198 MB at once,
+     which is the allocation that fails on a phone. */
+  if (g_accum_rgb != nullptr) {
+    if (!g_render_heap_marked) return false;
+    fe::heap::rewind(g_render_heap_mark);
+    g_accum_rgb = nullptr;
+    g_resolved_rgba = nullptr;
+    g_pixel_samples = nullptr;
+    g_pixel_cap = nullptr;
+    g_depth16 = nullptr;
+    g_albedo8 = nullptr;
+    g_target_pixels = 0;
+  }
   const uint64_t bytes = static_cast<uint64_t>(pixels) * kTargetBytesPerPixel + 64u;
+  g_render_heap_mark = fe::heap::mark();
+  g_render_heap_marked = true;
   uint8_t* base = reinterpret_cast<uint8_t*>(fe::heap::alloc(static_cast<uint32_t>(bytes), 16));
-  if (base == nullptr) return false;
+  if (base == nullptr) {
+    g_render_heap_marked = false;
+    return false;
+  }
   g_accum_rgb      = reinterpret_cast<float*>(base);
   g_resolved_rgba  = base + static_cast<uint64_t>(pixels) * 12u;
   g_pixel_samples  = reinterpret_cast<uint16_t*>(base + static_cast<uint64_t>(pixels) * 16u);

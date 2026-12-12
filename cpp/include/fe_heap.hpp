@@ -47,6 +47,21 @@ void* alloc(uint32_t bytes, uint32_t alignment = 16);
 uint32_t used(void);
 uint32_t capacity(void);
 
+/* Mark and rewind, for the one caller that legitimately outgrows its block.
+ *
+ * The render targets are sized to the frame being rendered, and a render can
+ * ask for a bigger frame than the last one. A pure bump allocator would keep
+ * the old block and hand out a second one: measured, 1280x720 then 3840x2160
+ * cost 22 MB + 198 MB and the second allocation is what fails on a phone.
+ *
+ * rewind(mark) is only safe when every block allocated after `mark` is dead,
+ * so it exists for callers that own their region outright - the renderer is
+ * the only one. A subsystem that shares the heap with others must not call it;
+ * there is no bookkeeping here to catch that for you, which is why this is
+ * documented next to the allocator rather than offered as free(). */
+uint32_t mark(void);
+void rewind(uint32_t mark_used);
+
 }  // namespace heap
 }  // namespace fe
 

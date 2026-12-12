@@ -87,3 +87,20 @@ uint32_t fe::heap::used(void) {
 uint32_t fe::heap::capacity(void) {
   return static_cast<uint32_t>(heap_ceiling() - heap_floor());
 }
+
+uint32_t fe::heap::mark(void) {
+  return used();
+}
+
+void fe::heap::rewind(uint32_t mark_used) {
+  /* Nothing to do before the first allocation: the cursor is still 0 and the
+     start is computed on demand. */
+  if (g_heap_cursor == 0) return;
+  const uintptr_t start = heap_start();
+  const uintptr_t want = start + mark_used;
+  /* A mark past the cursor is a caller error, not a reason to move the cursor
+     forward: leave the heap alone and let the next alloc come back out of the
+     region that is actually in use. */
+  if (want < start || want > g_heap_cursor) return;
+  g_heap_cursor = (mark_used == 0) ? 0 : want;
+}

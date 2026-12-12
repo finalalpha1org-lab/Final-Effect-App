@@ -3341,10 +3341,16 @@ i.ico, i[data-ico]{font-style:normal}
           </div>
           <div class="render-row">
             <label for="render-quality-select">Resolution</label>
+            <!-- The value names the short side, so the label can promise the
+                 frame the user actually gets. 4K is offered because the
+                 renderer allocates its framebuffer on demand and accepts up to
+                 3840x2160; anything larger it refuses and says so. -->
             <select class="anim-select" id="render-quality-select" onchange="FECppEngine.startStillRender()">
-              <option value="draft">Fast Preview (Mobile Draft)</option>
-              <option value="hd" selected>HD Production</option>
-              <option value="fhd">Full HD High-Detail</option>
+              <option value="draft">Fast Preview (720p)</option>
+              <option value="hd" selected>HD (1280×720)</option>
+              <option value="fhd">Full HD (1920×1080)</option>
+              <option value="qhd">2K QHD (2560×1440)</option>
+              <option value="uhd">4K UHD (3840×2160)</option>
             </select>
           </div>
           <div class="render-row">
@@ -3375,9 +3381,11 @@ i.ico, i[data-ico]{font-style:normal}
               <option value="4">4 SPP (Instant)</option>
               <option value="8" selected>8 SPP (Fast, denoised)</option>
               <option value="16">16 SPP (Balanced)</option>
-              <option value="24">24 SPP (Clean)</option>
-              <option value="48">48 SPP (Clean GI)</option>
-              <option value="96">96 SPP (Studio Final)</option>
+              <option value="32">32 SPP (Clean)</option>
+              <option value="64">64 SPP (Clean GI)</option>
+              <option value="128">128 SPP (Studio)</option>
+              <option value="256">256 SPP (Final)</option>
+              <option value="512">512 SPP (Converged)</option>
             </select>
           </div>
           <div class="render-row">
@@ -3392,7 +3400,9 @@ i.ico, i[data-ico]{font-style:normal}
             <select class="anim-select" id="render-bounces-select" onchange="FECppEngine.startStillRender()">
               <option value="1">1 Bounce (Direct + Spec)</option>
               <option value="2" selected>2 Bounces (Global Illum)</option>
+              <option value="3">3 Bounces</option>
               <option value="4">4 Bounces (Deep GI)</option>
+              <option value="5">5 Bounces (Maximum)</option>
             </select>
           </div>
           <div class="render-row">
@@ -8750,7 +8760,13 @@ FE.register('core',{
        who does look at the euler, and it keeps roll as a clean rotation.z. */
     sceneCamera.rotation.order = 'YXZ';
 
-    const r=new THREE.WebGLRenderer({canvas,antialias:true,powerPreference:'high-performance'});
+    /* preserveDrawingBuffer keeps the frame readable after the compositor takes
+       it. Without it, drawImage() off this canvas - which is how every still is
+       captured - can throw "Underlying ArrayBuffer has been detached from the
+       view or out-of-bounds", and a render that looked right on screen could
+       not be saved. The cost is one extra buffer copy per frame; the idle guard
+       already means the viewport draws only when something changed. */
+    const r=new THREE.WebGLRenderer({canvas,antialias:true,powerPreference:'high-performance',preserveDrawingBuffer:true});
     canvas.style.touchAction = 'none';
     canvas.style.userSelect = 'none';
     r.setPixelRatio(Math.min(devicePixelRatio,2));

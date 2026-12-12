@@ -75,14 +75,24 @@ function resolveAsset(urlPath) {
    its wasm instance in place, which is how a C++ edit lands without a reload.
    It only exists here - a production host has no such route, so the page's
    first probe 404s and the watch stops by itself. */
+/* The stamp identifies the artifact a page would load, so `file` is the name the
+   page asks for, not the path the server happened to find it at. Both copies are
+   legitimately identical after a build, and with equal mtimes the old tie-break
+   came down to which candidate was checked first - which is not something a
+   cache-busting stamp may depend on. Equal mtimes now fall back to comparing
+   contents, and equal contents report the same name either way. */
 function engineStamp() {
   const candidates = [path.join(ROOT, "wasm", "fe_core_engine.wasm"), path.join(ROOT, "fe_core_engine.wasm")];
   let best = null;
   for (const candidate of candidates) {
     if (!existsSync(candidate)) continue;
     const stat = statSync(candidate);
-    if (!best || stat.mtimeMs > best.builtAt) best = { builtAt: stat.mtimeMs, bytes: stat.size, file: path.relative(ROOT, candidate) };
+    const entry = { builtAt: stat.mtimeMs, bytes: stat.size };
+    if (!best || entry.builtAt > best.builtAt || (entry.builtAt === best.builtAt && entry.bytes > best.bytes)) {
+      best = entry;
+    }
   }
+  if (best) best.file = "fe_core_engine.wasm";
   return best;
 }
 

@@ -32,7 +32,7 @@ is the contract below.
 | `edit-mode` | `fe_edit_upload`, `fe_edit_build_render`, `fe_edit_pick`, `fe_edit_quad_pairs_ptr`, `fe_edit_quad_pair_count`, `fe_edit_set_pick_tolerance`, `fe_edit_set_faces`, `fe_edit_face_count`, `fe_edit_tri_tag_ptr`, `fe_edit_tri_tag_count` |
 | `faces` | `fe_poly_begin`, `fe_poly_build`, `fe_poly_face_count`, `fe_poly_face_start_ptr`, `fe_poly_face_ring_ptr`, `fe_poly_edge_ptr`, `fe_poly_kind_counts_ptr`, `fe_poly_weld_rep_ptr` |
 
-The shipped build is `510558` bytes, ABI v1, **382 exports**; every group above
+The shipped build is `510820` bytes, ABI v1, **382 exports**; every group above
 is satisfied, so `artifact.complete` is `true` and all eight benchmark rows pass.
 
 It is compiled with `-g0`. Zig's clang emits DWARF unless told not to, and that
@@ -88,7 +88,7 @@ against the shipped artifact and pin the same face counts for both views.
 
 ## Memory: you pay for the studios you open
 
-The artifact boots in **52.9 MiB** of linear memory. It used to boot in 169.4,
+The artifact boots in **57.3 MiB** of linear memory. It used to boot in 169.4,
 because every kernel kept its working set in BSS whether or not anything used
 it.
 
@@ -103,7 +103,15 @@ filled, so an allocation never has to be cleared, and a pointer never moves.
 | Surface-reconstruction grid (97³ × 4) | 14.6 MiB | on the first liquid mesh |
 | Smoke solver (40³ lattice) | 9.5 MiB | on `fe_vol_init` |
 | Edit Mode undo pool | 6.0 MiB | on the first Edit Mode snapshot |
-| **Boot** | **169.4 MiB** | **52.9 MiB** |
+| **Boot** | **169.4 MiB** | **57.3 MiB** |
+
+A render target is sized to the frame being rendered, up to 3840x2160 - a real
+4K frame costs **197.75 MiB**, measured. The bump allocator never returns a
+block, so a render that asked for a bigger frame than the last one would hold
+both: 720p then 4K measured 21.97 + 197.75 MiB and the second allocation is what
+fails on a phone. `fe::heap::mark()` / `rewind()` exist for exactly this, and the
+renderer is the only caller - it is documented as such because there is no
+bookkeeping that would catch a second user.
 
 `fe_heap_lazy_used()` reports what has been handed out and
 `fe_heap_lazy_capacity()` the room left before the next grow, so the working set
@@ -135,7 +143,7 @@ the missing exports and the **Repair Engine** button:
 re-runs the benchmark in place.
 
 If the banner survives a repair, the deployed file is old - redeploy the build
-that passes `Validated fe_core_engine.wasm (510558 bytes, ABI v1, 382 exports)`.
+that passes `Validated fe_core_engine.wasm (510820 bytes, ABI v1, 382 exports)`.
 
 ## Rebuilding while the studio runs
 

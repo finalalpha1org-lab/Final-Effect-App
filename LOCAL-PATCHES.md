@@ -1825,3 +1825,40 @@ document listeners - otherwise every gesture would stack another pair on top.
 PointerEvents against a fake document that records listeners. Against the old
 file, five of its six tests fail; the sixth asserts the mouse path still works,
 which it does.
+
+## The three render engines, and why each one looked broken
+
+**Eevee threw "Underlying ArrayBuffer has been detached from the view or
+out-of-bounds".** The workspace renderer was created without
+`preserveDrawingBuffer`, and the still was read straight off its canvas with
+`drawImage`. A WebGL drawing buffer without that flag is only reliably readable
+inside the task that drew it, so on some drivers the frame was gone by the time
+it was copied - and the render looked right on screen while failing to save. The
+context keeps its buffer now, the pixel copy is bounded to 64 MB so a 2x
+supersample of a 4K frame does not ask for 132 MB it cannot have, and there is a
+direct-copy fallback if the read fails.
+
+**Filament rendered and could not be saved.** It draws on its own canvas - that
+separation is a rule this repo keeps, with tests - but Save Image read
+`render-preview-canvas` unconditionally, so a Filament frame had nothing to save.
+Rather than copy one engine's frame into another's canvas, whichever engine runs
+records its canvas and the save path reads the record.
+
+**Cycles could not reach 4K.** Two caps, both stale. The wasm renderer refused
+any framebuffer over `1280 * 1280`, and the panel offered nothing above Full HD,
+so a 4K request came back as 1152x648 with no warning. The renderer now accepts
+3840x2160 - measured at 197.75 MiB, under the 256 MB a single wasm memory grow
+may ask for - and the panel offers 720p, 1080p, 1440p and 4K, with samples to
+512 SPP (was 96) and bounces to 5 (was 4; 5 is where the tracer clamps).
+
+Allowing a bigger frame exposed a real leak: `fe::heap` is a bump allocator that
+never returns a block, so rendering 720p and then 4K held 22 + 198 = 220 MiB and
+the second allocation is what fails on a phone. `fe::heap::mark()` and
+`rewind()` were added for the one caller that legitimately outgrows its block -
+the renderer - and it now gives the old target back before taking a new one.
+720p then 4K costs 197.75 MiB, not 220.
+
+The wasm artifact was rebuilt with zig (`pip install ziglang`), size 510558 ->
+510820 bytes, still ABI v1 and 382 exports. `tests/render-engines.test.mjs` covers
+the engine wiring; `tests/engine-memory.test.mjs` now asserts the rewind contract
+instead of the old 1280 ceiling it was written against.

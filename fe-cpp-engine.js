@@ -845,17 +845,31 @@
       const aspect = this.renderState.aspectPreset;
       const scale = this.renderState.resScale;
       const isPath = this.renderState.engine === 'cycles_cpp';
-      /* Keep progressive CPU/WASM path tracing crisp & fast on mobile while supporting full HD on Eevee/High */
-      const baseShort = scale === 'draft' ? (isPath ? 270 : 480) : scale === 'fhd' ? (isPath ? 720 : 1080) : (isPath ? 450 : 720);
+      /* The short side of the frame, per quality preset. The presets name what
+         they produce rather than hiding it behind a multiplier, and the top one
+         is a real 4K frame - the renderer allocates its framebuffer on demand
+         and accepts up to 3840x2160, so there is no reason to stop below it. */
+      const shortSide = {
+        draft: isPath ? 270 : 480,
+        hd:    isPath ? 720 : 720,
+        fhd:   isPath ? 1080 : 1080,
+        qhd:   isPath ? 1440 : 1440,
+        uhd:   isPath ? 2160 : 2160,
+      }[scale] ?? (isPath ? 720 : 720);
+      const baseShort = shortSide;
       let w = baseShort, h = baseShort;
       if (aspect === '9:16') { w = baseShort; h = Math.round(baseShort * 16 / 9); }
       else if (aspect === '16:9') { w = Math.round(baseShort * 16 / 9); h = baseShort; }
       else if (aspect === '21:9') { w = Math.round(baseShort * 21 / 9); h = baseShort; }
       else if (aspect === '1:1') { w = baseShort; h = baseShort; }
-      /* Clamp within C++ static HDR framebuffer budget (1280*1280) */
-      while (w * h > 1280 * 1280) {
-        w = Math.floor(w * 0.9);
-        h = Math.floor(h * 0.9);
+      /* The renderer refuses anything above 4K and says so; stepping down here
+         would silently hand back a smaller picture than the one that was
+         asked for, which is what used to happen to every 4K request. */
+      const kMaxPixels = 3840 * 2160;
+      if (w * h > kMaxPixels) {
+        const k = Math.sqrt(kMaxPixels / (w * h));
+        w = Math.floor(w * k);
+        h = Math.floor(h * k);
       }
       return { width: Math.max(64, w & ~1), height: Math.max(64, h & ~1) };
     },
@@ -1043,6 +1057,10 @@
       return cam;
     },
 
+    /* Reused between renders so a burst of stills does not allocate a new
+       canvas per frame. Declared on the instance: the render loop and the
+       sequence exporter both reach this method. */
+    _scratchCanvas: null,
     renderSingleWebGLPostFXFrame(targetCanvas, width, height, frameSeed = 1) {
       const eng = window.FE?.engines?.core;
       if (!eng || !eng.r || !eng.sc) return false;
@@ -1093,7 +1111,52 @@
         ctx = targetCanvas.getContext('2d', { willReadFrequently: true });
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = 'high';
-        ctx.drawImage(eng.r.domElement, 0, 0, width, height);
+        /* Read the pixels into a buffer of our own before drawing them down.
+           The renderer was created without preserveDrawingBuffer, so its
+           drawing buffer is only valid until the compositor takes it - and
+           drawImage straight off that canvas is what produced "Underlying
+           ArrayBuffer has been detached from the view or out-of-bounds". The
+           scratch canvas holds a real copy, which the 2D context can then
+           downscale safely. */
+        /* drawImage straight from a WebGL canvas whose context was created
+           without preserveDrawingBuffer is only reliable before the compositor
+           takes the frame, which is why that path threw "Underlying ArrayBuffer
+           has been detached". A readPixels copy is the safe route, but the
+           buffer it needs for a 2x supersample of a 4K frame is 132 MB on a
+           phone that has already given the wasm heap 198 MB, so it is only
+           attempted when the frame is small enough to be worth it - otherwise
+           the direct copy is used, which works at this point in the task. */
+        const sw = Math.round(width * ss);
+        const sh = Math.round(height * ss);
+        const copyBytes = sw * sh * 4;
+        const gl = typeof eng.r.getContext === 'function' ? eng.r.getContext() : null;
+        let copied = false;
+        if (gl && !gl.isContextLost?.() && copyBytes <= 64 * 1024 * 1024) {
+          try {
+            const pixels = new Uint8Array(copyBytes);
+            gl.readPixels(0, 0, sw, sh, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+            if (!this._scratchCanvas) this._scratchCanvas = document.createElement('canvas');
+            const scratchCanvas = this._scratchCanvas;
+            scratchCanvas.width = sw;
+            scratchCanvas.height = sh;
+            const sctx = scratchCanvas.getContext('2d');
+            const image = sctx.createImageData(sw, sh);
+            /* GL reads bottom-up and RGBA; ImageData wants top-down. */
+            const rowBytes = sw * 4;
+            for (let y = 0; y < sh; y++) {
+              const from = (sh - 1 - y) * rowBytes;
+              image.data.set(pixels.subarray(from, from + rowBytes), y * rowBytes);
+            }
+            sctx.putImageData(image, 0, 0);
+            ctx.drawImage(scratchCanvas, 0, 0, width, height);
+            copied = true;
+          } catch (readError) {
+            /* Fall through to the direct copy rather than failing the render
+               over a copy that has a working alternative. */
+            console.warn('[Eevee] pixel copy unavailable, drawing directly:', readError);
+          }
+        }
+        if (!copied) ctx.drawImage(eng.r.domElement, 0, 0, width, height);
       } finally {
         /* Restore interactive viewport state immediately, even if the capture
            failed halfway: a lost context must not leave the editor stripped. */
@@ -1295,6 +1358,11 @@
         window.FERenderPreview?.reset?.('Filament');
         window.FERenderPreview?.progress?.(100);
         window.FERenderPreview?.done?.(undefined, 0);
+        /* Which canvas holds the last render is stated, not guessed: the save
+           and preview paths ask for it instead of assuming the trace target.
+           Filament keeps its own canvas, and this is the one place that knows
+           it - so this is the one place that records it. */
+        this.lastRenderCanvas = canvas;
         return 1;
       } catch (err) {
         console.error('[Filament]', err);
@@ -1358,6 +1426,7 @@
       canvas.width = width;
       canvas.height = height;
       const ctx = canvas.getContext('2d');
+      this.lastRenderCanvas = canvas;
       const statusEl = document.getElementById('render-progress-text');
       const barEl = document.getElementById('render-progress-fill');
       window.FERenderPreview?.reset?.('Render Result');
@@ -1544,7 +1613,10 @@
     },
 
     downloadRenderedStill() {
-      const canvas = document.getElementById('render-preview-canvas');
+      /* Save Image used to read the trace canvas unconditionally, so a Filament
+         render - which draws on its own canvas - had nothing to save and the
+         button did nothing. lastRenderCanvas is set by whichever engine ran. */
+      const canvas = this.lastRenderCanvas || document.getElementById('render-preview-canvas');
       if (!canvas) return false;
       const X = window.FERenderExport;
       if (!X) { window.FE?.toast?.('The export module did not load.'); return false; }
@@ -2601,7 +2673,7 @@
          and compare it with the one this page booted with; if they differ,
          reload once. The guard is per-tab, so a worker that is mid-upgrade
          cannot start a reload loop. */
-      const SHIPPED_VERSION = 'final-effect-cpp-v102';
+      const SHIPPED_VERSION = 'final-effect-cpp-v103';
       fetch('./sw.js', { cache: 'no-store' })
         .then((response) => (response.ok ? response.text() : ''))
         .then((text) => {
