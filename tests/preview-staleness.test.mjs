@@ -79,3 +79,74 @@ test('the preview server reports the artifact stamp it would serve', async (t) =
   assert.match(body.type, /application\/json/);
   assert.deepEqual(JSON.parse(body.text), stamp);
 });
+
+/* The page is about 2.3 MB uncompressed — a 660 KB index.html, twenty-eight
+   scripts and a 500 KB kernel — and the preview server used to send every byte
+   of it. On a phone that was the difference between "the preview does not
+   work" and a few seconds of loading. Text and wasm compress by roughly 3x. */
+function get({ port, path, headers = {} }) {
+  return new Promise((resolve, reject) => {
+    import('node:http').then((http) => {
+      http.get({ host: '127.0.0.1', port, path, headers }, (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () =>
+          resolve({
+            status: res.statusCode,
+            headers: res.headers,
+            body: Buffer.concat(chunks),
+          })
+        );
+      }).on('error', reject);
+    }, reject);
+  });
+}
+
+test('the preview server gzips the page and the scripts when the client asks', async (t) => {
+  const { server } = await import('../scripts/preview-server.mjs');
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const { port } = server.address();
+
+  const gz = await get({ port, path: '/index.html', headers: { 'Accept-Encoding': 'gzip' } });
+  assert.equal(gz.status, 200);
+  assert.equal(gz.headers['content-encoding'], 'gzip');
+  /* caches must be told the body depends on what was asked for */
+  assert.match(String(gz.headers.vary || ''), /Accept-Encoding/i);
+  /* and it must actually be smaller, not just labelled */
+  const plain = await get({ port, path: '/index.html' });
+  assert.equal(plain.headers['content-encoding'], undefined);
+  assert.ok(
+    gz.body.byteLength < plain.body.byteLength * 0.5,
+    `gzip saved too little: ${gz.body.byteLength} vs ${plain.body.byteLength}`
+  );
+});
+
+test('a client that does not ask for gzip still gets a working response', async (t) => {
+  const { server } = await import('../scripts/preview-server.mjs');
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const { port } = server.address();
+
+  const res = await get({ port, path: '/index.html', headers: { 'Accept-Encoding': 'br' } });
+  assert.equal(res.status, 200);
+  assert.equal(res.headers['content-encoding'], undefined);
+  assert.ok(res.body.byteLength > 100000, 'the uncompressed page must arrive whole');
+});
+
+test('already-compressed assets are not re-encoded', async (t) => {
+  const { server } = await import('../scripts/preview-server.mjs');
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const { port } = server.address();
+
+  /* a png gains nothing from gzip and the browser expects the bytes as-is */
+  const res = await get({
+    port,
+    path: '/volume-library.bin',
+    headers: { 'Accept-Encoding': 'gzip' },
+  });
+  if (res.status === 200) {
+    assert.equal(res.headers['content-encoding'], undefined);
+  }
+});

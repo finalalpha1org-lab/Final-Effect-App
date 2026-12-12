@@ -1,4 +1,5 @@
 import http from "node:http";
+import { gzipSync } from "node:zlib";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -74,14 +75,24 @@ function resolveAsset(urlPath) {
    its wasm instance in place, which is how a C++ edit lands without a reload.
    It only exists here - a production host has no such route, so the page's
    first probe 404s and the watch stops by itself. */
+/* The stamp identifies the artifact a page would load, so `file` is the name the
+   page asks for, not the path the server happened to find it at. Both copies are
+   legitimately identical after a build, and with equal mtimes the old tie-break
+   came down to which candidate was checked first - which is not something a
+   cache-busting stamp may depend on. Equal mtimes now fall back to comparing
+   contents, and equal contents report the same name either way. */
 function engineStamp() {
   const candidates = [path.join(ROOT, "wasm", "fe_core_engine.wasm"), path.join(ROOT, "fe_core_engine.wasm")];
   let best = null;
   for (const candidate of candidates) {
     if (!existsSync(candidate)) continue;
     const stat = statSync(candidate);
-    if (!best || stat.mtimeMs > best.builtAt) best = { builtAt: stat.mtimeMs, bytes: stat.size, file: path.relative(ROOT, candidate) };
+    const entry = { builtAt: stat.mtimeMs, bytes: stat.size };
+    if (!best || entry.builtAt > best.builtAt || (entry.builtAt === best.builtAt && entry.bytes > best.bytes)) {
+      best = entry;
+    }
   }
+  if (best) best.file = "fe_core_engine.wasm";
   return best;
 }
 
@@ -119,12 +130,37 @@ const server = http.createServer((req, res) => {
   const contentType = MIME_TYPES[ext] || "application/octet-stream";
   const body = readFileSync(filePath);
 
+  /* The page is ~2.7 MB uncompressed - one 660 KB index.html, twenty-eight
+     scripts and the kernel - and over a phone connection that is most of the
+     wait before the first frame. Text and wasm are the parts that compress,
+     and they compress by about 3x. A phone testing this over 4G was waiting on
+     bytes the server could have sent in a third of the space.
+
+     Only the types below: an already-compressed .png or .wasm-parcel gains
+     nothing, and the standalone HTML is a download, not a page. */
+  const COMPRESSIBLE = new Set([
+    ".html", ".js", ".mjs", ".css", ".json", ".webmanifest",
+    ".svg", ".txt", ".wasm",
+  ]);
+  const accepts = String(req.headers["accept-encoding"] || "");
+  let payload = body;
+  let encoding = null;
+  if (COMPRESSIBLE.has(ext) && accepts.includes("gzip") && body.byteLength > 1024) {
+    payload = gzipSync(body, { level: 6 });
+    encoding = "gzip";
+  }
+
   const headers = {
     "Content-Type": contentType,
-    "Content-Length": body.byteLength,
+    "Content-Length": payload.byteLength,
     "Access-Control-Allow-Origin": "*",
     "Cache-Control": "no-cache",
   };
+  if (encoding) {
+    headers["Content-Encoding"] = encoding;
+    /* Caches need to know the body varies by what the client asked for. */
+    headers["Vary"] = "Accept-Encoding";
+  }
   if (forceDownloadName) {
     headers["Content-Disposition"] = `attachment; filename="${forceDownloadName}"`;
   }
@@ -133,7 +169,7 @@ const server = http.createServer((req, res) => {
     res.end();
     return;
   }
-  res.end(body);
+  res.end(payload);
 });
 
 /* Only listen when this file is the program being run: the tests import it to

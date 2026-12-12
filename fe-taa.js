@@ -121,7 +121,27 @@ uniform sampler2D tCurrent, tHistory, tDepth;
 uniform mat4 uInvProjection, uCameraWorld, uPrevViewProj;
 uniform vec2 uTexel;
 uniform float uAlpha, uSrgb, uHistoryReady;
+/* Depth of field. uDofFocus and uDofRange are in view-space metres, so the
+   shader does not have to guess a scale from the depth buffer. uDofStrength is
+   0 when the effect is off, and the whole block below collapses to a single
+   texture read in that case. */
+uniform float uDofFocus, uDofRange, uDofStrength;
 varying vec2 vUv;
+
+/* One ring of twelve taps. Called only where the pixel is out of focus, which
+   is the minority of a normal frame - so this costs nothing when the effect is
+   off and little when only the far wall is soft. */
+vec3 dofSample(vec2 uv, float radius){
+  vec3 sum = texture2D(tCurrent, uv).rgb;
+  float total = 1.0;
+  for (int i = 0; i < 12; i++) {
+    float a = float(i) * 0.5235988;                 /* 30 degrees */
+    vec2 offset = vec2(cos(a), sin(a)) * radius * uTexel;
+    sum += texture2D(tCurrent, uv + offset).rgb;
+    total += 1.0;
+  }
+  return sum / total;
+}
 
 vec3 neighbourhoodMin(vec2 uv){
   vec3 m = texture2D(tCurrent, uv).rgb;
@@ -165,6 +185,24 @@ void main(){
 
   float alpha = inside ? uAlpha : 1.0;
   vec3 col = mix(history, current, clamp(alpha, 0.02, 1.0));
+
+  /* Defocus from the depth buffer. The previous code blurred the canvas with a
+     CSS filter, which softens the whole picture - foreground, subject and
+     background alike - so "depth of field" was a filter that made everything
+     look out of focus and never made one thing look sharp. This uses the depth
+     the renderer already wrote: the distance to the surface at this pixel, the
+     distance the lens is focused at, and a circle of confusion between them. */
+  if (uDofStrength > 0.001) {
+    vec4 vp = uInvProjection * vec4(vUv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+    float viewZ = -vp.z / max(vp.w, 1e-5);          /* positive metres in front */
+    float coc = abs(viewZ - uDofFocus) - uDofRange;
+    if (coc > 0.0) {
+      /* Normalised so the blur ramps over roughly the same distance either side
+         of the focal plane, and saturates rather than eating the frame. */
+      float radius = min(1.0, coc / max(uDofRange * 6.0, 0.001)) * uDofStrength;
+      if (radius > 0.002) col = dofSample(vUv, radius * 26.0);
+    }
+  }
   if (uSrgb > 0.5) col = pow(max(col, 0.0), vec3(1.0 / 2.2));
   gl_FragColor = vec4(col, 1.0);
 }`;
@@ -186,7 +224,7 @@ void main(){
 
     const opts = Object.assign({ blend: 0.12, srgb: null }, options || {});
     const state = {
-      ok: true, enabled: opts.enabled !== false,
+      ok: true, enabled: opts.enabled !== false, interactive: false,
       frame: 0, width: 0, height: 0, historyReady: false
     };
     let sceneTarget = null, history = null, write = null;
@@ -252,7 +290,11 @@ void main(){
           uTexel: { value: new THREE.Vector2(1 / state.width, 1 / state.height) },
           uAlpha: { value: opts.blend },
           uSrgb: { value: srgb ? 1 : 0 },
-          uHistoryReady: { value: 0 }
+          uHistoryReady: { value: 0 },
+          /* Off by default: a strength of zero skips the block entirely. */
+          uDofFocus: { value: 6 },
+          uDofRange: { value: 1 },
+          uDofStrength: { value: 0 }
         },
         vertexShader: VERTEX,
         fragmentShader: COMPOSITE_FRAGMENT,
@@ -260,22 +302,35 @@ void main(){
         depthWrite: false,
         toneMapped: false
       });
+      /* The final blit is where colour grading belongs: it is the one pass that
+         writes every pixel once, so white balance and exposure apply to the
+         whole frame including the background and any material that ignores
+         lights. Both are a 3x3 matrix and a scalar, so the cost is a multiply -
+         and with the identity matrix the shader output is unchanged. */
       copy = new THREE.ShaderMaterial({
-        uniforms: { tCurrent: { value: write.texture }, uSrgb: { value: srgb ? 1 : 0 } },
+        uniforms: {
+          tCurrent: { value: write.texture },
+          uSrgb: { value: srgb ? 1 : 0 },
+          uGrade: { value: new THREE.Matrix3() },
+          uGradeMix: { value: 0 }
+        },
         vertexShader: VERTEX,
         fragmentShader: `
 precision highp float;
 uniform sampler2D tCurrent;
-uniform float uSrgb;
+uniform float uSrgb, uGradeMix;
+uniform mat3 uGrade;
 varying vec2 vUv;
 void main(){
   vec3 col = texture2D(tCurrent, vUv).rgb;
+  if (uGradeMix > 0.001) col = mix(col, clamp(uGrade * col, 0.0, 1.0), uGradeMix);
   gl_FragColor = vec4(col, 1.0);
 }`,
         depthTest: false,
         depthWrite: false,
         toneMapped: false
       });
+      copy.uniforms.uGrade.value.identity();
       quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), composite);
       quad.frustumCulled = false;
       quadScene = new THREE.Scene();
@@ -293,9 +348,17 @@ void main(){
     const scratch = new THREE.Vector2();
 
     const reset = () => { state.historyReady = false; };
+    const dofActive = () => !!composite && composite.uniforms.uDofStrength.value > 0.001;
 
     const render = (scene, camera) => {
-      if (!state.ok || !state.enabled) return renderer.render(scene, camera);
+      /* A disabled pass skips the temporal blend but not the depth effect: the
+         composite shader is the only thing in this renderer that knows the
+         depth buffer, so returning a plain render here would silently drop
+         depth of field on any machine where TAA is off (a high-refresh display
+         switches it off by default). The blend uniforms are set to "no history"
+         below, which makes the same shader render the plain frame. */
+      if (!state.ok) return renderer.render(scene, camera);
+      if (!state.enabled && !dofActive()) return renderer.render(scene, camera);
       try {
         if (renderer.getDrawingBufferSize) {
           renderer.getDrawingBufferSize(scratch);
@@ -321,8 +384,13 @@ void main(){
         u.uInvProjection.value.copy(savedProjection).invert();
         u.uCameraWorld.value.copy(camera.matrixWorld);
         u.uPrevViewProj.value.copy(prevViewProjection);
-        u.uHistoryReady.value = state.historyReady ? 1 : 0;
-        u.uAlpha.value = Math.max(0.02, Math.min(1, opts.blend));
+        /* With the temporal blend switched off, the history is not blended in -
+           the same shader still runs, and still applies depth of field. */
+        u.uHistoryReady.value = state.enabled && state.historyReady ? 1 : 0;
+        /* 0.5 while a camera or gizmo is moving: enough history to keep the
+           edges from crawling, little enough that the frame on screen is not
+           chasing where the camera used to be. */
+        u.uAlpha.value = Math.max(0.02, Math.min(1, opts.interactive ? 0.5 : opts.blend));
 
         quad.material = composite;
         renderer.setRenderTarget(write);
@@ -361,7 +429,42 @@ void main(){
         if (next && !state.enabled) state.historyReady = false;
         state.enabled = next;
       },
+      /* `blend` is how much of the new frame is used per frame, so 0.12 means
+         each frame is 88% the previous one. That is right for a still scene and
+         wrong the moment the camera moves: at 60 Hz the image is chasing a
+         position eight frames old, which reads as the picture losing detail
+         while the user drags - and the old code applied 0.12 during a drag
+         exactly as it did at rest. `blend` is passed in per frame from the
+         engine's tick, which knows whether a gesture is in progress. */
       setBlend(value) { opts.blend = Math.max(0.02, Math.min(1, Number(value) || 0.12)); },
+      /* A moving camera needs the current frame almost on its own; the pass
+         still runs, so lines are still sampled at the jittered positions, but
+         the accumulation stops lagging behind the drag. */
+      setInteractive(value) { opts.interactive = !!value; },
+      /* focus/range in metres, strength 0..1. Strength 0 disables the block in
+         the shader, so a scene with the effect off keeps exactly the cost it
+         had before it existed. */
+      /* r/g/b multipliers around 1.0, plus a strength that fades the grade in
+         so switching white balance on does not jump. Colour grading of this
+         shape cannot be done by tinting the lights alone: a material with an
+         emissive term or a background plate ignores them, and those were the
+         parts of the scene that looked unchanged. */
+      setGrade(r, g, b, mix) {
+        if (!copy) return;
+        copy.uniforms.uGrade.value.set(
+          Number(r) || 1, 0, 0,
+          0, Number(g) || 1, 0,
+          0, 0, Number(b) || 1
+        );
+        copy.uniforms.uGradeMix.value = Math.max(0, Math.min(1, Number(mix) || 0));
+      },
+      setDof(focus, range, strength) {
+        if (!composite) return;
+        composite.uniforms.uDofFocus.value = Number(focus) || 0;
+        composite.uniforms.uDofRange.value = Math.max(0.01, Number(range) || 1);
+        composite.uniforms.uDofStrength.value = Math.max(0, Math.min(1, Number(strength) || 0));
+      },
+      get dofEnabled() { return !!composite && composite.uniforms.uDofStrength.value > 0.001; },
       reset, setSize, render,
       dispose() {
         [sceneTarget, history, write].forEach(target => target && target.dispose && target.dispose());

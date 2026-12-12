@@ -81,9 +81,20 @@ test('the path tracer pays for the frame it renders, not for the largest one it 
   assert.equal(exp.fe_render_init_framebuffer(640, 480), 1);
   assert.equal(exp.fe_heap_lazy_used(), used1024, 'a smaller frame must not allocate again');
 
-  /* Frames the tracer refuses still refuse, and they refuse without growing. */
-  assert.equal(exp.fe_render_init_framebuffer(1920, 1080), -1);
-  assert.equal(exp.fe_heap_lazy_used(), used1024);
+  /* Full HD is a frame the tracer renders now; the panel offers it and 4K.
+     What has to stay true is the costing: a bigger frame gives back the block
+     the smaller one used, so the heap holds one frame's worth and not two. */
+  assert.equal(exp.fe_render_init_framebuffer(1920, 1080), 1);
+  const used1080 = exp.fe_heap_lazy_used();
+  const expected1080 = (1920 * 1080 * 25) / MiB;
+  assert.ok(Math.abs(mb(used1080) - expected1080) < 1,
+    `1920x1080 targets are ${mb(used1080).toFixed(2)} MiB, expected ${expected1080.toFixed(2)} - ` +
+    'a second block means the old one was never given back');
+
+  /* Beyond 4K the tracer refuses, and refusing does not move the heap. */
+  const beforeRefusal = exp.fe_heap_lazy_used();
+  assert.equal(exp.fe_render_init_framebuffer(7680, 4320), -1);
+  assert.equal(exp.fe_heap_lazy_used(), beforeRefusal);
 });
 
 test('a kernel that has not been opened has allocated nothing', async () => {

@@ -89,6 +89,39 @@
 
   const BY_ID = new Map(TOOLS.map((tool) => [tool.id, tool]));
 
+  /* Tools whose result depends on the locked axis. Move, rotate and scale lock
+     it during the drag; the rest pass it to the kernel. `mirror`, `bisect` and
+     `symmetrize` carry their own axis picker in the amount row instead. */
+  const AXIS_TOOLS = new Set(['move', 'rotate', 'scale', 'shear', 'bend', 'align']);
+
+  /* What belongs beside what in each category's row, in order. Ids missing from
+     a group still render, at the end of the row, so a new tool can never
+     disappear for want of an entry here. */
+  const TOOL_GROUPS = {
+    select: [
+      ['pick', 'box', 'circle'],
+      ['all', 'none', 'invert'],
+      ['linked', 'more', 'less', 'similar', 'random', 'loop']
+    ],
+    transform: [
+      ['move', 'rotate', 'scale'],
+      ['shrink', 'slide', 'shear', 'sphere', 'bend', 'randomize'],
+      ['align', 'mirror', 'exact']
+    ],
+    mesh: [
+      ['extrude', 'inset', 'bevel'],
+      ['subdivide', 'poke', 'duplicate'],
+      ['fill', 'bridge', 'split'],
+      ['merge', 'weld', 'collapse'],
+      ['bisect', 'symmetrize', 'delete']
+    ],
+    normals: [
+      ['recalc', 'flip'],
+      ['smooth', 'flat'],
+      ['sharp', 'seam']
+    ]
+  };
+
   const state = {
     active: false,
     /* The wireframe's line list, kept between frames (see refreshOverlay). */
@@ -99,6 +132,11 @@
     category: 'select',
     xray: true,
     snap: false,
+    /* Both are kernel features that had no control: rotate and scale turn
+       about this point, and the angle decides which near-coplanar edges are
+       drawn. 34 degrees is the kernel's own default (0.6 rad). */
+    pivotMode: 0,
+    displayAngle: 34,
     propEnabled: false,
     propFalloff: 2,
     propRadius: 1,
@@ -2007,6 +2045,17 @@
     const handler = COMMANDS[id];
     if (!handler) { refresh(); return 0; }  /* gesture tools have no immediate action */
 
+    /* A tool that works on a selection did nothing at all when there was none:
+       the kernel returned 0, no undo entry appeared, and nothing was said. That
+       is indistinguishable from a broken button - which is what "some of the
+       tools do not work" was. Say what is missing, and say it before touching
+       the kernel so the toast cannot be mistaken for a failed operation. */
+    if (tool.needsSelection && exp.fe_edit_sel_count() === 0) {
+      toast(`${tool.label}: select something first`);
+      refresh();
+      return 0;
+    }
+
     const before = exp.fe_edit_undo_depth();
     let result = 0;
     try {
@@ -2115,6 +2164,12 @@
             setBarState();
             return;
           }
+          /* The active tool belongs to the category it was chosen from. Carrying
+             it across made a tool from the last category still "the tool" here:
+             Sphere's Factor slider and the proportional row stayed on screen
+             under Select, and every button in the new row was rendered
+             unselected because none of them was `state.tool`. */
+          state.tool = null;
           state.category = id;
           renderSheet();
           openSheet();
@@ -2128,6 +2183,27 @@
       if (xray) xray.onclick = () => { state.xray = !state.xray; setBarState(); refresh(); };
       const snap = byId('edit-snap');
       if (snap) snap.onclick = () => { state.snap = !state.snap; applySnap(); setBarState(); syncSheet(); };
+      /* Pivot and the edge-display angle. Both write straight into the kernel
+         and redraw, because both change what the next transform does rather
+         than what is selected. */
+      const pivot = byId('edit-pivot');
+      if (pivot) pivot.onchange = () => {
+        state.pivotMode = Number(pivot.value) === 1 ? 1 : 0;
+        applyPivot();
+        refresh();
+      };
+      const displayAngle = byId('edit-display-angle');
+      if (displayAngle) {
+        const out = byId('edit-display-angle-out');
+        const show = () => { if (out) out.textContent = state.displayAngle + '°'; };
+        displayAngle.oninput = () => {
+          state.displayAngle = Math.max(0, Math.min(180, Number(displayAngle.value) || 0));
+          applyDisplayAngle();
+          show();
+          refresh();
+        };
+        show();
+      }
       const done = byId('edit-done');
       if (done) done.onclick = () => exit();
       const close = byId('edit-sheet-close');
@@ -2174,10 +2250,25 @@
     const category = CATEGORIES.find((cat) => cat.id === state.category) || CATEGORIES[0];
     if (title) title.textContent = category.label;
     const tools = TOOLS.filter((tool) => tool.cat === category.id);
-    body.innerHTML = tools.map((tool) => `
+    /* Tools are rendered in the order the array gives them, with a hairline
+       between groups: picking is not the same job as growing a selection, and
+       Extrude is not the same job as Delete. One flat row of every command made
+       the eye do that sorting by itself on every screen. */
+    const groups = TOOL_GROUPS[category.id] || [];
+    const groupOf = (id) => {
+      const at = groups.findIndex((group) => group.includes(id));
+      return at < 0 ? -1 : at;
+    };
+    body.innerHTML = tools.map((tool, index) => {
+      const group = groupOf(tool.id);
+      const previous = index > 0 ? groupOf(tools[index - 1].id) : group;
+      const divider = index > 0 && group !== -1 && group !== previous
+        ? '<span class="edit-tool-sep" aria-hidden="true"></span>' : '';
+      return `${divider}
       <button class="edit-tool${tool.id === state.tool ? ' on' : ''}" type="button" data-edit-command="${tool.id}" title="${tool.hint || tool.label}">
         <i class="ico" data-ico="${tool.icon}"></i><span>${tool.label}</span>
-      </button>`).join('');
+      </button>`;
+    }).join('');
     body.querySelectorAll('[data-edit-command]').forEach((button) => {
       button.onclick = () => runTool(button.dataset.editCommand);
     });
@@ -2245,6 +2336,16 @@
     if (prop) { prop.classList.toggle('on', state.propEnabled); prop.setAttribute('aria-pressed', String(state.propEnabled)); }
     const propRow = byId('edit-prop-row');
     if (propRow) propRow.hidden = !state.propEnabled;
+    /* The axis row is a setting of the tool, not of the panel: Fill and
+       Subdivide have no axis to lock, so leaving the control on screen for them
+       was a row of chrome that changed nothing. */
+    const axisRow = byId('edit-axis-row');
+    if (axisRow) axisRow.hidden = !AXIS_TOOLS.has(state.tool);
+    /* Pivot decides what rotate and scale turn about, and the edge angle
+       decides which edges are drawn. Neither has anything to say about Fill or
+       Delete, so the row follows the tool the same way. */
+    const pivotRow = byId('edit-pivot-row');
+    if (pivotRow) pivotRow.hidden = state.category !== 'transform' && state.tool !== 'extrude';
     const propRadius = byId('edit-prop-radius');
     if (propRadius) {
       propRadius.value = String(state.propRadius);
@@ -2253,6 +2354,15 @@
     }
     const axis = byId('edit-axis');
     if (axis) axis.value = String(state.axis);
+
+    /* Pivot and the angle are settings, not per-tool amounts, so they are
+       restored here with the mode rather than rewritten by the amount row. */
+    const pivot = byId('edit-pivot');
+    if (pivot) pivot.value = String(state.pivotMode);
+    const displayAngle = byId('edit-display-angle');
+    const displayAngleOut = byId('edit-display-angle-out');
+    if (displayAngle) displayAngle.value = String(state.displayAngle);
+    if (displayAngleOut) displayAngleOut.textContent = state.displayAngle + '°';
   }
 
   function hintText(tool) {
@@ -2313,6 +2423,32 @@
     const exp = exportsOf();
     if (!exp) return;
     exp.fe_edit_set_snap(state.snap ? 1 : 0, 0.25);
+  }
+
+  /* Pivot 0 is the median of the selection, 1 is the 3D cursor. The kernel
+     also accepts 2 ("individual origins") and does not implement it - it falls
+     through to the median - so the control offers the two that really differ
+     rather than a third that silently does nothing. The cursor position comes
+     from the app's own 3D cursor, the same one Object Mode shows. */
+  function applyPivot() {
+    const exp = exportsOf();
+    if (!exp) return;
+    /* The app's own 3D cursor - the one the Object Mode panel moves and the
+       one snapped geometry lands on. Asking it rather than keeping a second
+       copy means "Cursor" pivot and the cursor on screen cannot disagree. */
+    const c = global.FE?.engines?.core?.cursor3d?.position;
+    exp.fe_edit_set_pivot(
+      state.pivotMode,
+      c ? Number(c.x) || 0 : 0,
+      c ? Number(c.y) || 0 : 0,
+      c ? Number(c.z) || 0 : 0
+    );
+  }
+
+  function applyDisplayAngle() {
+    const exp = exportsOf();
+    if (!exp) return;
+    exp.fe_edit_set_display_angle(state.displayAngle);
   }
 
   function applyProportional() {
@@ -2416,6 +2552,8 @@
     exp.fe_edit_set_mode(0);
     applySnap();
     applyProportional();
+    applyPivot();
+    applyDisplayAngle();
     exp.fe_edit_build_render();
 
     /* The object gizmo and the orange selection outline both describe the
@@ -2575,6 +2713,22 @@
     refresh,
     runTool,
     setMode,
+    /* Pivot and the edge-display angle, as calls rather than only as controls:
+       the test suite drives them here, and a keyboard shortcut or a script can
+       without reaching into the DOM. */
+    setPivot(mode) {
+      state.pivotMode = Number(mode) === 1 ? 1 : 0;
+      applyPivot();
+      syncSheet();
+      return state.pivotMode;
+    },
+    setDisplayAngle(degrees) {
+      const value = Number(degrees);
+      state.displayAngle = Math.max(0, Math.min(180, Number.isFinite(value) ? value : 34));
+      applyDisplayAngle();
+      syncSheet();
+      return state.displayAngle;
+    },
     undo: undoAction,
     redo: redoAction,
     openSheet,

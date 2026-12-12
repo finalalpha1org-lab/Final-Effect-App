@@ -194,12 +194,15 @@ test('the edit panel stops at its ceiling instead of covering the model', () => 
 
   /* A long drag up. Every other sheet opens to 92% of the screen; this one is a
      strip of tools and has to leave the model visible, so it settles at its own
-     ceiling - the same 40% the stylesheet caps it at. */
+     ceiling. That ceiling is 62% of an 800px viewport - 496px - and it is also
+     a real distance above the resting height, which is what makes the handle
+     worth dragging: at the old 34% a resting panel was already within a few
+     pixels of the cap, so it looked like a panel that would not resize. */
   pointer(dom, sheet, 'pointerdown', { y: 400 });
   pointer(dom, sheet, 'pointermove', { y: -400 });
   pointer(dom, sheet, 'pointerup', { y: -400 });
   assert.equal(sheet.classList.contains('sheet-expanded'), true, 'the panel did not open');
-  assert.equal(sheet.style.height, '272px', `the ceiling is 34% of 800px, got ${sheet.style.height}`);
+  assert.equal(sheet.style.height, '496px', `the ceiling is 62% of 800px, got ${sheet.style.height}`);
 
   /* The other sheets are unchanged: they still get the tall panel. */
   const camera = dom.sheets.get('camera-sheet');
@@ -207,4 +210,29 @@ test('the edit panel stops at its ceiling instead of covering the model', () => 
   pointer(dom, camera, 'pointermove', { y: -400 });
   pointer(dom, camera, 'pointerup', { y: -400 });
   assert.equal(camera.style.height, '736px', 'the tall panel is still 92% everywhere else');
+});
+
+test('the edit panel can be pulled down as well as up, so the model can be seen', () => {
+  const dom = makeDom();
+  load(dom);
+  const sheet = dom.sheets.get('edit-sheet');
+  sheet.height = 300;
+
+  /* Dragging the handle down used to clamp at the resting height: the handle
+     moved and the panel did not follow, which is the "cannot adjust the panel"
+     half of the report. It has a floor now. */
+  pointer(dom, sheet, 'pointerdown', { y: 300 });
+  pointer(dom, sheet, 'pointermove', { y: 500 });
+  const dragged = parseFloat(sheet.style.height);
+  assert.ok(dragged < 300, `dragging down did not shrink the panel: ${sheet.style.height}`);
+  assert.ok(dragged >= 96, `the panel shrank past its floor: ${sheet.style.height}`);
+  pointer(dom, sheet, 'pointerup', { y: 500 });
+  assert.equal(sheet.classList.contains('sheet-expanded'), false, 'dragging down must not open the panel');
+
+  /* A sheet with no ceiling keeps the old behaviour: it returns to its own
+     height, because there is nowhere smaller for it to usefully go. */
+  const light = dom.sheets.get('light-sheet');
+  pointer(dom, light, 'pointerdown', { y: 200 });
+  pointer(dom, light, 'pointermove', { y: 700 });
+  assert.equal(parseFloat(light.style.height), 300, 'an uncapped sheet still refuses to shrink');
 });
