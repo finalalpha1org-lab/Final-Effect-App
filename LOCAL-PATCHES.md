@@ -1862,3 +1862,51 @@ The wasm artifact was rebuilt with zig (`pip install ziglang`), size 510558 ->
 510820 bytes, still ABI v1 and 382 exports. `tests/render-engines.test.mjs` covers
 the engine wiring; `tests/engine-memory.test.mjs` now asserts the rewind contract
 instead of the old 1280 ceiling it was written against.
+
+## Filament drew nothing, and no engine could save a file
+
+**Filament's status line was honest and the canvas was black.** "2 drawables"
+meant the glTF really was loaded. What it was not was *lit*: Filament's PBR
+materials get their ambient term from an indirect light, and the mount added one
+directional light and no IBL, so every surface turned away from it got no light
+at all. The scene rendered, the frame was presented, and nothing was visible. A
+constant spherical-harmonics irradiance fixes it without shipping a cubemap or
+fetching a KTX file, which is why `irradianceSh` is the right tool here.
+
+Three more things were wrong with the same viewport, all measured headlessly
+against the vendored runtime rather than guessed at:
+
+- The drawing buffer was sized from `canvas.clientWidth`. That canvas is
+  `width:auto; max-width:100%` inside a flex stage, so its laid-out size is
+  derived from the buffer it already had - a fixed point that converged on
+  180x319 in a stage several times larger, which is the size the screenshot
+  reported. It now measures the stage and pins the CSS box.
+- The viewport was set in CSS pixels while the buffer was in device pixels, so a
+  3x phone rendered into a ninth of its canvas.
+- The camera orbited the origin at a distance of 6 and never read the asset's
+  bounds, so an imported model of any other size was off screen or a speck. The
+  mount reads `getBoundingBox` and frames what it loaded.
+
+The canvas now also asks for `preserveDrawingBuffer`. `Engine.create`'s second
+argument is passed straight to `getContext("webgl2", options)`, so without it the
+frame is gone by the time Save Image encodes it and the file is blank.
+
+**Nothing saved, on any engine.** Two faults in the shared path:
+
+The save ran after `await encodeStill(...)`. `toBlob` is a macrotask, and on iOS
+the user gesture has expired by the time it returns - so `navigator.share` was
+refused and `a.click()` was dropped, silently, and the toast still said "Saved".
+The share is now raced against a short timer so the anchor still runs inside the
+gesture, and when the platform refuses both, the finished picture is shown in the
+in-page viewer for a long-press, which is the one save route iOS never blocks.
+
+A blank frame is also refused now instead of being written out as a file full of
+nothing, and `finish()` on the video recorder attaches `onstop` *before* calling
+`stop()` - a recorder that stopped synchronously fired it first, the promise
+never settled, and the export sat on "Encoding…" with the finished video already
+in memory. A recording that captured no frames is reported as a failure rather
+than saved as a video.
+
+Render Video now refuses when Filament is the selected engine: it used to fall
+through to the Eevee branch and record FE Eevee frames while the panel said
+Filament, which is the wrong engine by any reading.

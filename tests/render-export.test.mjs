@@ -204,3 +204,75 @@ test('the ZIP is genuinely a ZIP', () => {
     assert.equal(zlib.deflateSync(Buffer.from(payload)).length > 0, true);
   });
 });
+
+/* ---- Round 9: the save gesture ---------------------------------------- */
+
+test('a share sheet that never resolves does not swallow the download', async () => {
+  /* iOS keeps navigator.share pending until the sheet is dismissed, which
+     never happens if it never opened. Awaiting it meant the anchor below ran
+     with no user gesture left, and the browser dropped it. Racing the share
+     against a short timer is what keeps the tap alive. */
+  const X = load();
+  const clicks = [];
+  const doc = {
+    createElement: () => ({ click: () => clicks.push(1), remove() {}, style: {} }),
+    body: { appendChild() {} },
+  };
+  const nav = {
+    canShare: () => true,
+    share: () => new Promise(() => {}),   /* never settles */
+  };
+  const result = await X.saveBlob({ type: 'image/png', size: 1 }, 'x.png', {
+    navigator: nav, document: doc, File: class {}, URL: { createObjectURL: () => 'blob:1', revokeObjectURL() {} },
+  });
+  assert.equal(result.method, 'download', 'the download still happens');
+  assert.equal(clicks.length, 1);
+});
+
+test('a share sheet that does resolve is used instead of a download', async () => {
+  const X = load();
+  let clicked = 0;
+  const doc = { createElement: () => ({ click: () => clicked++, remove() {}, style: {} }), body: { appendChild() {} } };
+  const nav = { canShare: () => true, share: async () => {} };
+  const result = await X.saveBlob({ type: 'image/png', size: 1 }, 'x.png', {
+    navigator: nav, document: doc, File: class {}, URL: { createObjectURL: () => 'blob:1', revokeObjectURL() {} },
+  });
+  assert.equal(result.method, 'share');
+  assert.equal(clicked, 0);
+});
+
+test('a download reports the URL it used, so a refusal can be recovered from', async () => {
+  const X = load();
+  const doc = { createElement: () => ({ click() {}, remove() {}, style: {} }), body: { appendChild() {} } };
+  const result = await X.saveBlob({ type: 'image/png', size: 1 }, 'x.png', {
+    navigator: null, document: doc, File: null, URL: { createObjectURL: () => 'blob:9', revokeObjectURL() {} },
+  });
+  assert.equal(result.url, 'blob:9', 'the caller needs it for the long-press fallback');
+});
+
+test('an encode that never calls back fails instead of hanging', async () => {
+  const X = load();
+  const encoded = await X.encodeStill({ toBlob: () => {} }, 'png', 1, { timeout: 40 });
+  assert.equal(encoded, null, 'a dead toBlob must resolve to null, not stay pending');
+});
+
+test('a video recorder that never fires onstop still finishes', async () => {
+  const X = load();
+  const Recorder = class {
+    constructor() { this.state = 'inactive'; }
+    static isTypeSupported() { return true; }
+    start() { this.state = 'recording'; }
+    stop() { /* never calls onstop */ }
+  };
+  const canvas = { captureStream: () => ({ getVideoTracks: () => [{}], getTracks: () => [] }) };
+  const rec = X.beginRecording(canvas, { MediaRecorder: Recorder });
+  rec.capture();
+  const result = await rec.finish();
+  assert.ok(result.blob, 'finish resolves rather than hanging forever');
+});
+
+test('the preview can show a finished picture for long-press saving', () => {
+  const preview = readFileSync('render-preview.js', 'utf8');
+  assert.match(preview, /function pushLook/);
+  assert.match(preview, /pushLook,/, 'and it has to be exported, or nothing can call it');
+});

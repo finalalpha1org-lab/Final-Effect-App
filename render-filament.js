@@ -127,6 +127,10 @@
       engine: null, swapChain: null, renderer: null, view: null, scene: null,
       camera: null, cameraEntity: null, asset: null, loader: null,
       dragX: 0, dragY: 0, distance: 6, yaw: 0.6, pitch: 0.35,
+      /* What the camera orbits. The workspace is centred on the origin, but a
+         loaded glTF need not be, so this is set from its bounds on load. */
+      target: [0, 0, 0],
+      fitRadius: 0,
       frame: 0, status: 'loading',
     };
 
@@ -190,10 +194,31 @@
 
       /* Engine.create wants a real WebGL2 canvas; that is the documented
          entry point and the one the official viewer uses. */
-      state.engine = Filament.Engine.create(canvas);
+      /* preserveDrawingBuffer is not an optimisation here, it is the difference
+         between a saved image and a blank one. A WebGL canvas without it is
+         only readable inside the frame that drew it, and Save Image encodes the
+         canvas long after the frame ended - so toBlob hands back an empty
+         picture, or an all-black one, and the file that lands on the phone is
+         not what the user was looking at. The second argument is the context
+         attributes object, and this is the documented way to pass it. */
+      state.engine = Filament.Engine.create(canvas, {
+        preserveDrawingBuffer: true,
+        antialias: true,
+        alpha: false,
+        powerPreference: 'high-performance',
+      });
       bootStep('swap chain…');
       state.swapChain = state.engine.createSwapChain();
       state.renderer = state.engine.createRenderer();
+      /* The default clear is transparent black, which on a dark dialog is
+         indistinguishable from "nothing was rendered". An opaque background
+         makes an empty frame obviously empty instead of looking like a failed
+         canvas, and it matches what the other two engines output. */
+      try {
+        state.renderer.setClearOptions({ clearColor: [0.045, 0.055, 0.08, 1], clear: true });
+      } catch (error) {
+        console.warn('[Filament] could not set the clear colour:', error);
+      }
       state.scene = state.engine.createScene();
       state.view = state.engine.createView();
       state.view.setScene(state.scene);
@@ -220,23 +245,59 @@
          would be the kind of mistake only a running browser would show. */
       builder.build(state.engine, light);
 
+      /* A directional light alone is not enough, and this is the bug behind
+         "it renders but there is nothing to see". Filament's PBR materials get
+         their ambient term from an indirect light; without one, every surface
+         facing away from the single directional light gets no light at all, and
+         a workspace mesh - which is what this feeds it - has no baked
+         environment. The scene then draws, the frame is presented, and the
+         canvas is black: the counters say two drawables while the user sees
+         nothing. A constant spherical-harmonics irradiance needs no cubemap,
+         no KTX download and no asset fetch, which is why it is the right tool
+         here rather than a IBL file the app does not ship. */
+      try {
+        const bands = new Float32Array(9 * 3);
+        /* L0 is the average of the environment: a neutral sky, slightly cool,
+           so a white material reads as a lit object rather than a silhouette. */
+        bands[0] = 0.60; bands[1] = 0.66; bands[2] = 0.78;
+        const ibl = Filament.IndirectLight.Builder()
+          .irradianceSh(3, bands)
+          .intensity(30000)
+          .build(state.engine);
+        state.scene.setIndirectLight(ibl);
+        state.indirectLight = ibl;
+      } catch (error) {
+        /* A build without the IBL entry point must still draw under the
+           directional light; failing to boot here would be worse. */
+        console.warn('[Filament] no indirect light:', error);
+      }
+
       /* A Filament View has no viewport of its own until one is set, and an
          unset viewport is 0x0 - a renderer that draws nothing, on every device,
          however many entities are in the scene. The resize() method already
          set it, but that only ran on a window resize, so the first paint after
          boot happened with an empty viewport. Setting it here, before the loop
          starts, is what makes anything visible at all. */
-      const startW = canvas.width || canvas.clientWidth || 1;
-      const startH = canvas.height || canvas.clientHeight || 1;
-      /* The swap chain's surface is the canvas it was made from - SwapChain
-         exposes no resize in the JS bindings - so the drawing buffer is the
-         thing to size. A canvas created with width=450 height=800 attributes
-         has that as its buffer, which on a phone is neither its laid-out size
-         nor the device pixel ratio, and a mismatch there is a blurry or
-         clipped image. */
+      /* The drawing buffer is what the swap chain draws into, so this is the
+         real resolution. It used to be taken from canvas.clientWidth - but this
+         canvas is `width:auto; max-width:100%; max-height:54dvh` inside a flex
+         stage, so its laid-out size comes *from* the buffer size it already
+         had. Asking it for its size and writing that back is a fixed point that
+         converges on a sliver: the dialog reported 180x319 on a phone, a
+         postage stamp in a stage several times larger. The stage is the element
+         that has a real box, so measure that. */
+      const stage = canvas.parentElement;
       const dpr = Math.min(2, Math.max(1, global.devicePixelRatio || 1));
-      const bufW = Math.max(1, Math.round((canvas.clientWidth || startW) * dpr));
-      const bufH = Math.max(1, Math.round((canvas.clientHeight || startH) * dpr));
+      const stageW = (stage && stage.clientWidth) || canvas.width || 1;
+      const stageH = (stage && stage.clientHeight) || canvas.height || 1;
+      const boxW = Math.max(1, Math.min(stageW, 1024 * 2));
+      const boxH = Math.max(1, Math.min(stageH, 1024 * 2));
+      const bufW = Math.max(1, Math.round(boxW * dpr));
+      const bufH = Math.max(1, Math.round(boxH * dpr));
+      /* Pinning the CSS box to the size just measured keeps the element from
+         feeding its own layout back into the next measurement. */
+      canvas.style.width = boxW + 'px';
+      canvas.style.height = boxH + 'px';
       canvas.width = bufW;
       canvas.height = bufH;
       if (typeof state.view.setViewport === 'function') {
@@ -262,13 +323,18 @@
     };
 
     const updateCamera = () => {
+      /* The orbit is built around the scene's own centre and scaled to its
+         size. A fixed distance and a fixed origin only work for a unit object
+         at the origin; a workspace export can be metres across, and a camera
+         6 units away from a 40-unit model sees nothing at all. */
       const cp = Math.cos(state.pitch), sp = Math.sin(state.pitch);
+      const t = state.target;
       const eye = [
-        state.distance * cp * Math.sin(state.yaw),
-        state.distance * sp,
-        state.distance * cp * Math.cos(state.yaw),
+        t[0] + state.distance * cp * Math.sin(state.yaw),
+        t[1] + state.distance * sp,
+        t[2] + state.distance * cp * Math.cos(state.yaw),
       ];
-      lookAt(eye, [0, 0, 0]);
+      lookAt(eye, t);
     };
 
     const loop = () => {
@@ -276,7 +342,12 @@
       state.frame = requestAnimationFrame(loop);   /* eslint-disable-line no-undef */
       if (!state.renderer) return;
       updateCamera();
-      if (state.renderer.beginFrame(state.swapChain)) {
+      /* The return value is kept, not discarded. A renderer that refuses the
+         frame - which is what happens when the surface it was given does not
+         match the canvas - is silently "rendering nothing" otherwise, and that
+         is indistinguishable from a scene with no geometry in it. */
+      state.lastFrameBegun = !!state.renderer.beginFrame(state.swapChain);
+      if (state.lastFrameBegun) {
         state.renderer.renderView(state.view);
         state.renderer.endFrame();
       }
@@ -300,6 +371,27 @@
       if (!asset) throw new Error(`Filament could not read ${name}.`);
       state.asset = asset;
       state.scene.addEntities(asset.getEntities());
+
+      /* Point the camera at what was actually loaded. The workspace is centred
+         on the origin and unit-sized, but an imported glTF is whatever the file
+         says, and a camera aimed at a fixed origin with a fixed distance is
+         how a perfectly loaded model ends up off screen. */
+      try {
+        const box = asset.getBoundingBox ? asset.getBoundingBox() : null;
+        if (box && box.min && box.max) {
+          const min = box.min, max = box.max;
+          const centre = [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2];
+          const extent = Math.max(max[0] - min[0], max[1] - min[1], max[2] - min[2]) || 1;
+          state.target = centre;
+          state.fitRadius = extent / 2;
+          /* Distance that just fits a 45 degree vertical field of view, with a
+             little margin so the model is not flush with the frame edge. */
+          state.distance = (state.fitRadius / Math.tan(22.5 * Math.PI / 180)) * 1.6;
+          state.distance = Math.max(0.5, Math.min(500, state.distance));
+        }
+      } catch (error) {
+        console.warn('[Filament] could not read the asset bounds:', error);
+      }
 
       /* loadResources is asynchronous and takes an onDone; the wasm has no
          network access for textures, so embedded ones resolve and external
@@ -346,11 +438,35 @@
     return {
       ready,
       loadGltf,
+      /* Exposed for tests and for the diagnostics panel: the live engine state
+         is the only way to answer "did it draw" without a browser fingerprint.
+         Nothing in the app writes to this object. */
+      debugState: () => ({
+        hasRenderer: !!state.renderer,
+        hasSwapChain: !!state.swapChain,
+        hasView: !!state.view,
+        hasCamera: !!state.camera,
+        hasIndirectLight: !!state.indirectLight,
+        viewport: state.view && state.view.getViewport ? Array.from(state.view.getViewport() || []) : null,
+        buffer: [canvas.width, canvas.height],
+        sceneRenderables: state.scene && state.scene.getRenderableCount ? state.scene.getRenderableCount() : null,
+        distance: state.distance,
+        target: state.target,
+        lastFrameBegun: state.lastFrameBegun,
+      }),
       get status() { return state.status; },
       pause: () => { if (state.frame) cancelAnimationFrame(state.frame); state.frame = 0; },
       resume: () => { if (!state.frame && !state.destroyed) loop(); },
       resize: (w, h) => {
-        if (state.view && state.view.setViewport) state.view.setViewport([0, 0, w, h]);
+        /* The callers pass CSS pixels; the viewport is in drawing-buffer
+           pixels, and a HiDPI phone would otherwise render into a quarter of
+           its canvas - a small image in the corner of a black frame. */
+        const dpr = Math.min(2, Math.max(1, global.devicePixelRatio || 1));
+        const bw = Math.max(1, Math.round(w * dpr));
+        const bh = Math.max(1, Math.round(h * dpr));
+        if (canvas.width !== bw) canvas.width = bw;
+        if (canvas.height !== bh) canvas.height = bh;
+        if (state.view && state.view.setViewport) state.view.setViewport([0, 0, bw, bh]);
         if (state.camera && Filament) {
           state.camera.setProjectionFov(45, w / Math.max(1, h), 0.1, 1000, Filament.Camera$Fov.VERTICAL);
         }
@@ -373,6 +489,7 @@
         canvas.removeEventListener('pointerleave', onUp);
         canvas.removeEventListener('wheel', onWheel);
         if (state.asset && state.loader) state.loader.destroyAsset(state.asset);
+        if (state.indirectLight) state.engine?.destroyIndirectLight?.(state.indirectLight);
         if (state.engine) state.engine.destroy?.();
       },
     };

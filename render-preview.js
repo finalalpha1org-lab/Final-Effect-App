@@ -215,6 +215,23 @@
     return true;
   }
 
+  /* Show a finished picture in the page, with its name, so a phone can
+     long-press it and save it. This exists because a download that the browser
+     refuses is not something a toast can fix, and an <img> in the document is
+     the one save route iOS never blocks. */
+  function pushLook({ src, name, meta }) {
+    if (!src) return false;
+    last = { src, meta: { name } };
+    if (!viewerInstall()) return false;
+    viewerSet('show', true);
+    viewerSet('min', false);
+    viewerSet('title', name || 'Render Result');
+    viewerSet('frame', src);
+    viewerSet('meta', meta || 'Long-press the image to save it');
+    viewerSet('progress', 100);
+    return true;
+  }
+
   function viewerInstall() {
     const doc = global.document;
     if (!doc || global.__feRenderViewerBound) return false;
@@ -609,6 +626,7 @@
     viewerInstall,
     reset,
     pushCanvas,
+    pushLook,
     progress,
     status,
     done,

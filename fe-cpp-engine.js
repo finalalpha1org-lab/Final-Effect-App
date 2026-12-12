@@ -1275,6 +1275,14 @@
       if (traceCanvas) traceCanvas.hidden = true;
       canvas.hidden = false;
       if (barEl) barEl.style.width = '0%';
+
+      /* The Frame Aspect control is shared by all three engines, so it has to
+         change this one too. It did not: Filament kept the canvas's default
+         portrait buffer whatever aspect was chosen, and the selector looked
+         like it did nothing. The size is computed here and pinned as the CSS
+         box so the mount measures the intended shape rather than whatever the
+         flex stage happens to give it. */
+      const { width: frameW, height: frameH } = this.computeRenderDimensions();
       /* No "Starting Filament…" here: the mount reports its own boot step
          through [data-filament-status] ("creating the engine…", "swap chain…"),
          and an unconditional line over the top hid whichever step was running -
@@ -1291,8 +1299,16 @@
              time. A swap chain built on a 0-wide surface draws nothing no
              matter what is in the scene, so the drawing buffer is set from the
              laid-out size when there is one and from the attributes otherwise. */
-          const fitW = Math.max(1, Math.round(canvas.clientWidth || canvas.width || 450));
-          const fitH = Math.max(1, Math.round(canvas.clientHeight || canvas.height || 800));
+          /* Scaled down to fit the stage: a 4K buffer in a 300 px pane is a
+             lot of pixels for a preview, and the aspect is what matters here. */
+          const stageEl = canvas.parentElement;
+          const maxW = Math.max(1, Math.round((stageEl && stageEl.clientWidth) || 450));
+          const maxH = Math.max(1, Math.round((stageEl && stageEl.clientHeight) || 800));
+          const scale = Math.min(1, maxW / frameW, maxH / frameH);
+          const fitW = Math.max(1, Math.round(frameW * scale));
+          const fitH = Math.max(1, Math.round(frameH * scale));
+          canvas.style.width = fitW + 'px';
+          canvas.style.height = fitH + 'px';
           canvas.width = fitW;
           canvas.height = fitH;
           this._filamentMount = engine.mount({ canvas, viewport: canvas.parentElement });
@@ -1632,11 +1648,77 @@
           window.FE?.toast?.('This browser could not encode the image.');
           return false;
         }
+        /* An engine that draws on its own canvas can hand back a picture with
+           nothing in it, and a file full of nothing is worse than an error
+           message: it looks saved. This is a cheap check of the decoded pixels,
+           not a guess about which engine wrote them. */
+        if (this.isBlankCanvas?.(canvas) && !this.renderState.allowBlankSave) {
+          window.FE?.toast?.('The render is empty — press Render Frame first, then save.');
+          return false;
+        }
         const name = X.fileName('FinalEffect', canvas.width, canvas.height, `F${frame}`, encoded.ext);
         const result = await X.saveBlob(encoded.blob, name);
+        /* "Saved" is only true once the platform took the file. A refused
+           download used to be reported as success, which is why a phone could
+           say "Saved" and produce nothing. */
+        if (result.method === 'none') {
+          return this.offerLongPressSave(canvas, name);
+        }
         window.FE?.toast?.(result.method === 'share' ? `Saved ${name}` : `Downloading ${name}`);
         return true;
       });
+    },
+
+    /* The fallback that always works on a phone. iOS will not hand a file out
+       of a background tab and will drop a download whose tap has expired, but a
+       plain <img> in the page is not a download at all: the user long-presses it
+       and chooses "Save to Photos". It is one extra gesture, and it beats a
+       button that reports success and produces nothing. */
+    offerLongPressSave(canvas, name) {
+      try {
+        const url = canvas.toDataURL('image/png');
+        const preview = window.FERenderPreview;
+        /* The dialog's own viewer is already on the page, so the picture appears
+           where the user is looking instead of in a new tab. */
+        if (preview && typeof preview.pushLook === 'function') {
+          preview.pushLook({ src: url, name, meta: 'Long-press the image and choose “Save Image”' });
+          window.FE?.toast?.('Long-press the image to save it');
+          return true;
+        }
+        window.FE?.toast?.('This browser blocked the download. Long-press the image to save it.');
+        return false;
+      } catch (error) {
+        window.FE?.toast?.('This browser blocked the download.');
+        return false;
+      }
+    },
+
+    /* Says whether a canvas is one flat colour, which is what an untouched or
+       unreadable drawing buffer looks like. Sampling a grid of pixels keeps this
+       cheap on a 4K frame: a real render changes between samples, a blank one
+       does not. */
+    isBlankCanvas(canvas) {
+      try {
+        if (!canvas || !canvas.width || !canvas.height) return true;
+        const probe = document.createElement('canvas');
+        probe.width = 16;
+        probe.height = 16;
+        const ctx = probe.getContext('2d', { willReadFrequently: true });
+        if (!ctx) return false;
+        ctx.drawImage(canvas, 0, 0, 16, 16);
+        const data = ctx.getImageData(0, 0, 16, 16).data;
+        const first = [data[0], data[1], data[2], data[3]];
+        for (let i = 4; i < data.length; i += 4) {
+          if (Math.abs(data[i] - first[0]) > 8 ||
+              Math.abs(data[i + 1] - first[1]) > 8 ||
+              Math.abs(data[i + 2] - first[2]) > 8) return false;
+        }
+        return true;
+      } catch (error) {
+        /* A tainted canvas cannot be read; that is not the same as blank, and
+           refusing to save here would be a guess. */
+        return false;
+      }
     },
 
     /* Kept under its old name: saved pages and the single-file build call it. */
@@ -1698,6 +1780,21 @@
       const X = window.FERenderExport;
       if (!X) {
         window.FE?.toast?.('The export module did not load.');
+        return;
+      }
+
+      /* A video from Filament is not something this can honestly produce.
+         Filament paints one frame at a time on its own canvas from a glTF the
+         workspace export took a snapshot of; stepping the timeline re-renders
+         that same snapshot, so the "animation" would be a still held for N
+         seconds. What the old code did was worse than that: the Filament branch
+         was not handled at all here, so choosing Filament and pressing Render
+         Video recorded FE Eevee frames and named the file after the timeline -
+         the user asked for one engine and silently got another. */
+      if (this.renderState.engine === 'filament') {
+        const message = 'Filament renders stills. Render Video uses FE Cycles or FE Eevee.';
+        if (statusEl) statusEl.textContent = message;
+        window.FE?.toast?.(message);
         return;
       }
 
@@ -1837,6 +1934,11 @@
         const blob = zip.build();
         const name = X.fileName('FinalEffect', width, height, `${zip.count}frames`, '.zip');
         const result = await X.saveBlob(blob, name);
+        if (result.method === 'none') {
+          if (statusEl) statusEl.textContent = 'This browser blocked the download.';
+          window.FE?.toast?.('This browser blocked the download — try opening the app in a tab.');
+          return;
+        }
         if (statusEl) statusEl.textContent = `PNG sequence saved · ${zip.count} frames · ${(blob.size / 1048576).toFixed(1)} MB`;
         window.FE?.toast?.(result.method === 'share' ? `Saved ${name}` : `Downloading ${name}`);
         if (barEl) barEl.style.width = '100%';
@@ -1860,13 +1962,27 @@
         window.FERenderPreview?.progress?.(pct, `Encoding ${index + 1} of ${rendered}`);
       });
 
-      const { blob, format } = await recording.finish();
+      const { blob, format, frames: recordedFrames } = await recording.finish();
       if (!blob || blob.size === 0) {
         window.FE?.toast?.('The recorder produced an empty file — try a shorter range.');
+        if (statusEl) statusEl.textContent = 'The recorder produced an empty file — try a shorter range.';
+        return;
+      }
+      /* The status line used to claim a video even when the recorder had
+         captured no frames, because only the blob size was checked. A video
+         with no frames is an empty file whatever its size. */
+      if (!recordedFrames) {
+        if (statusEl) statusEl.textContent = 'The recorder captured no frames. Try FE Cycles or a shorter range.';
+        window.FE?.toast?.('The recorder captured no frames.');
         return;
       }
       const name = X.fileName('FinalEffect', width, height, `${fps}fps`, format.ext);
       const result = await X.saveBlob(blob, name);
+      if (result.method === 'none') {
+        if (statusEl) statusEl.textContent = 'This browser blocked the download.';
+        window.FE?.toast?.('This browser blocked the download — try opening the app in a tab.');
+        return;
+      }
       if (statusEl) {
         statusEl.textContent = `${format.label} · ${rendered} frames · ${fps} fps · ${(rendered / fps).toFixed(1)} s · ${(blob.size / 1048576).toFixed(1)} MB`;
       }
@@ -2673,7 +2789,7 @@
          and compare it with the one this page booted with; if they differ,
          reload once. The guard is per-tab, so a worker that is mid-upgrade
          cannot start a reload loop. */
-      const SHIPPED_VERSION = 'final-effect-cpp-v103';
+      const SHIPPED_VERSION = 'final-effect-cpp-v104';
       fetch('./sw.js', { cache: 'no-store' })
         .then((response) => (response.ok ? response.text() : ''))
         .then((text) => {

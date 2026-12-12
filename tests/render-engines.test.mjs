@@ -136,3 +136,83 @@ test('the wasm artifact carries the larger framebuffer cap', () => {
   assert.match(readFileSync('cpp/src/fe_renderer.cpp', 'utf8'), /kMaxPathPixels = 3840u \* 2160u/,
     'the source allows a 4K frame');
 });
+
+/* ---- Round 9: Filament drew nothing, and nothing could be saved ----------
+
+   Four separate faults, each one enough on its own:
+
+   1. Filament's PBR materials take their ambient term from an indirect light.
+      The mount added a directional light and no IBL, so every surface turned
+      away from that one light got zero light. The frame was presented, the
+      canvas was black, and the status line honestly reported "2 drawables" -
+      which is exactly what the user saw and why it read as "it renders but
+      there is nothing".
+   2. The drawing buffer was sized from canvas.clientWidth, but that canvas is
+      `width:auto; max-width:100%` inside a flex stage, so its laid-out size is
+      derived from the buffer it already had. The measurement converged on a
+      sliver - 180x319 in a stage several times larger.
+   3. The camera orbited a fixed origin at a fixed distance of 6, which frames a
+      unit cube and nothing else.
+   4. The canvas was created without preserveDrawingBuffer, so encoding it at
+      save time produced a blank image.
+*/
+
+const filament = readFileSync('render-filament.js', 'utf8');
+
+test('Filament has an indirect light, or its materials are unlit from behind', () => {
+  assert.match(filament, /IndirectLight\.Builder\(\)/,
+    'PBR needs an ambient term; a directional light alone leaves half the model black');
+  assert.match(filament, /setIndirectLight\(/, 'the IBL has to be attached to the scene');
+  assert.match(filament, /irradianceSh\(3,/, 'a constant SH irradiance needs no cubemap to ship');
+});
+
+test('Filament keeps its frame after the frame ends', () => {
+  assert.match(filament, /preserveDrawingBuffer:\s*true/,
+    'Engine.create takes context attributes as its second argument');
+});
+
+test('the Filament buffer is measured from the stage, never from the canvas itself', () => {
+  assert.match(filament, /const stage = canvas\.parentElement/,
+    'a width:auto canvas reports a size derived from the buffer we are about to set');
+  assert.match(filament, /stageW/);
+  assert.doesNotMatch(filament, /const bufW = Math\.max\(1, Math\.round\(\(canvas\.clientWidth/,
+    'that is the fixed point that collapsed the buffer to a sliver');
+});
+
+test('the Filament camera is framed from the asset, not from the origin', () => {
+  assert.match(filament, /getBoundingBox/, 'a loaded glTF is wherever the file put it');
+  assert.match(filament, /state\.target/, 'the orbit has to have a centre it can move');
+  assert.match(filament, /fitRadius/, 'distance follows from the scene size');
+});
+
+test('the Filament viewport is in device pixels, matching the buffer', () => {
+  const body = filament.slice(filament.indexOf('resize: (w, h)'), filament.indexOf('unmount:'));
+  assert.match(body, /Math\.round\(w \* dpr\)/,
+    'a viewport in CSS pixels on a 3x phone renders into a ninth of the canvas');
+});
+
+test('a renderer that refuses the frame is visible as such', () => {
+  assert.match(filament, /lastFrameBegun/,
+    'beginFrame returning false means nothing is drawn, and that must be inspectable');
+  assert.match(filament, /debugState/);
+});
+
+test('a blank frame is refused instead of saved as an empty file', () => {
+  assert.match(js, /isBlankCanvas/,
+    'a file full of nothing looks saved, which is worse than an error');
+  const body = grabMethod('downloadRenderedStill');
+  assert.match(body, /isBlankCanvas/);
+});
+
+test('a blocked download is not reported as a save', () => {
+  const body = grabMethod('downloadRenderedStill');
+  assert.match(body, /method === 'none'/, 'the result has to be checked, not assumed');
+  assert.match(body, /offerLongPressSave/,
+    'the only save route iOS honours is a long-press on an image');
+});
+
+test('Render Video refuses to silently record a different engine', () => {
+  const body = grabMethod('renderAnimationSequenceVideo');
+  assert.match(body, /engine === 'filament'/, 'Filament draws stills; it must say so');
+  assert.match(body, /recordedFrames/, 'a recording with no frames is not a video');
+});

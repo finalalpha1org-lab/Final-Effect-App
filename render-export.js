@@ -106,12 +106,23 @@
       try {
         const file = new FileCtor([blob], name, { type: blob.type || 'application/octet-stream' });
         if (canShareFiles(file, nav)) {
-          await nav.share({ files: [file], title: name });
-          return { method: 'share', name };
+          /* This await is where a phone used to lose the file. navigator.share
+             needs a user gesture, and it waits for the share sheet to be
+             dismissed - which on iOS means this function does not continue
+             until the user has finished with a sheet that may never have
+             opened. The anchor fallback below then runs with no gesture left,
+             so `a.click()` is ignored and nothing is saved. Racing the share
+             keeps the gesture alive: if the sheet is really up we let it win,
+             and if it is not, the download happens while the tap still counts. */
+          const shared = await Promise.race([
+            nav.share({ files: [file], title: name }).then(() => true),
+            new Promise((resolve) => setTimeout(() => resolve(false), opts.shareGrace || 400)),
+          ]).catch(() => false);
+          if (shared) return { method: 'share', name };
         }
       } catch (error) {
-        /* The user cancelled, or the platform lied about canShare. Either way
-           the download below is still worth trying. */
+        /* canShare says yes and share still throws - the platform lied, or the
+           user cancelled. The download below is still worth trying. */
       }
     }
 
@@ -121,13 +132,22 @@
     a.href = url;
     a.download = name;
     a.rel = 'noopener';
+    /* Some engines need the anchor in the document to follow it. */
+    if (a.style) a.style.display = 'none';
     doc.body.appendChild(a);
     a.click();
     a.remove();
+    /* Report what actually happened rather than what was attempted. An anchor
+       that navigates hands control to the browser and this page keeps running;
+       one that is ignored looks identical from here, which is why the caller is
+       given the blob URL as well and can offer a real link when a phone said no.
+       The URL is not revoked immediately for that reason - a download that is
+       still in flight would be cut off. */
+    return { method: 'download', name, url };
     setTimeout(() => {
       try { (opts.URL || global.URL || URL).revokeObjectURL(url); } catch (error) { /* already gone */ }
-    }, opts.revokeAfter || 4000);
-    return { method: 'download', name };
+    }, opts.revokeAfter || 60000);
+    return { method: 'download', name, url };
   }
 
   /* ---- Still frames ------------------------------------------------ */
@@ -135,9 +155,10 @@
   /* Encodes the current canvas. WebP is offered only when the browser really
      produces WebP — Safari < 14 silently returns a PNG and the file name would
      then be a lie, so the blob's own type decides the extension. */
-  function encodeStill(canvas, formatId, quality) {
+  function encodeStill(canvas, formatId, quality, opts) {
     const format = stillFormat(formatId);
     const q = clampQuality(quality, format);
+    const settings = opts || {};
     return new Promise((resolve) => {
       const finish = (blob) => {
         if (!blob) return resolve(null);
@@ -146,14 +167,36 @@
         resolve({ blob, ext, mime: actual });
       };
       if (typeof canvas.toBlob === 'function') {
+        let settled = false;
+        const done = (value) => { if (!settled) { settled = true; resolve(value); } };
+        /* An encode that never calls back used to leave the promise pending
+           forever: the button looked dead and nothing was said. Time it out and
+           report the failure instead. */
+        const timer = typeof setTimeout === 'function'
+          ? setTimeout(() => { done(null); }, settings.timeout || 20000)
+          : 0;
+        const settle = (encoded) => {
+          if (settled) return;
+          settled = true;
+          if (timer && typeof clearTimeout === 'function') clearTimeout(timer);
+          settleQuiet(encoded);
+        };
+        const settleQuiet = (encoded) => {
+          if (!encoded) return resolve(null);
+          const actual = encoded.type || format.mime;
+          const ext = actual === 'image/webp' ? '.webp' : (actual === 'image/jpeg' ? '.jpg' : '.png');
+          resolve({ blob: encoded, ext, mime: actual });
+        };
         try {
           canvas.toBlob((blob) => {
-            if (blob) return finish(blob);
+            if (settled) return;
+            if (blob) return settle(blob);
             /* A browser without WebP rejects the type and hands back a PNG;
                ask once more in a format that cannot fail. */
-            canvas.toBlob((fallback) => finish(fallback), 'image/png');
+            canvas.toBlob((fallback) => settle(fallback), 'image/png');
           }, format.mime, q);
         } catch (error) {
+          if (timer && typeof clearTimeout === 'function') clearTimeout(timer);
           resolve(null);
         }
         return;
@@ -423,10 +466,18 @@
       },
       async finish() {
         await new Promise((resolve) => {
-          const done = () => resolve();
+          let settled = false;
+          const done = () => { if (!settled) { settled = true; resolve(); } };
           if (recorder.state === 'inactive') return done();
+          /* The handler has to be attached before stop() is called. A recorder
+             that stops synchronously fired onstop before the line below had run,
+             the promise never settled, and the export hung on "Encoding…"
+             forever - with the finished video in `chunks` the whole time. */
           recorder.onstop = done;
           try { recorder.stop(); } catch (error) { done(); }
+          /* Belt and braces: a recorder that never fires onstop is a hang, and
+             a hang after the user waited for a render is the worst outcome. */
+          setTimeout(done, 15000);
         });
         try { stream.getTracks().forEach((t) => t.stop()); } catch (error) { /* already stopped */ }
         const type = format.mime.split(';')[0];
