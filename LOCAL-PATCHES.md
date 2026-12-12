@@ -1766,3 +1766,32 @@ One subtlety the first attempt missed: assigning to an undeclared name does not
 throw in sloppy mode, it creates a global. Only reading one throws. A test that
 exercises the slider (which writes the roll) can never catch this; it has to run
 the loop that reads it.
+
+## The viewport nav buttons: dead to a tap, and one of them drew emoji
+
+Four round buttons sit down the left edge of the viewport. Two of them did
+nothing when tapped: Zoom and Pan only ever listened for `pointermove`, so on a
+phone - where you tap rather than drag - pressing them had no effect whatsoever,
+and there was nothing to tell a working button from a broken one. Both now take a
+tap as one step (zoom dollies 1.25x, pan slides 40px) and still respond to a
+drag, with a 3px threshold so a drag does not also fire the tap step.
+
+The perspective/orthographic button was worse. It wrote an emoji into
+`textContent` on every press, which replaced the inline SVG with a glyph - the
+exact thing round three removed - and it tracked its own on/off state in a local
+`let`, so a projection changed from anywhere else left the button showing the
+opposite of the truth. It reads `camera.isOrthographicCamera` and writes no text
+at all now, so the icon survives.
+
+Round three's "zero emoji" was measured on markup only, and that was too narrow.
+JavaScript was still putting glyphs on screen in three places: the studio tool
+toolbar (`${i} ${l}` pasted the emoji into the label), a run of toast messages
+("Exported ... 🟢", "visible 👁️", "Locked 🔒"), and the projecting button above.
+The tool toolbar now renders `data-ico` like every other surface, and the toasts
+say what happened in words. What remains in the source is data - `icon: '🧊'` on
+STUDIOS and HOME_WORKSPACES - which never reaches the screen: every renderer maps
+it through `iconName()`, and a test asserts that every such glyph resolves.
+
+`tests/nav-tools.test.mjs` fires real pointer events at the real callbacks with a
+real camera and asserts the view moves. Run against the previous code, four of
+its eight tests fail.
