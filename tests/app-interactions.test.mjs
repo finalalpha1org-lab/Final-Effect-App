@@ -27,7 +27,15 @@ test('Object tools wait for an explicit choice instead of opening Move automatic
 });
 
 test('Annotate creates world-space 3D lines and is bounded to the actual viewport', () => {
-  const start=app.indexOf('function pick3DAnnotationPoint'),end=app.indexOf('// Camera projection helpers',start);
+  /* The stroke pipeline, from the surface pick through the line it creates.
+     The picker used to do both jobs - raycast the scene, then fall back to the
+     ground plane - so the grid fallback lived in this body. It has moved into
+     pick3DAnnotationSurface, which is only consulted for surface snapping;
+     pick3DAnnotationPoint now decides between a surface and a view plane. */
+  const start=app.indexOf('function pick3DAnnotationSurface');
+  /* The whole stroke pipeline: the surface pick, the view-plane picker, the
+     reticle, the line builder and the tube it becomes. */
+  const end=app.indexOf('function toggleAnnotationDraw',start);
   assert.ok(start>=0&&end>start);
   const body=app.slice(start,end);
   /* The core engine exposes its renderer as `r`; there is no `renderer` key.
@@ -43,7 +51,12 @@ test('Annotate creates world-space 3D lines and is bounded to the actual viewpor
   assert.ok(/new THREE\.TubeGeometry\(curve,segments,radius,5,false\)/.test(body),'finished strokes should become thick world-space meshes');
   assert.ok(/Number\(getScreenElement\('#anno-size'\)/.test(body),'the stroke-width control should affect 3D annotation');
   assert.ok(/userData\.isAnnotation\s*=\s*true/.test(body));
-  assert.ok(/intersectPlane\(ground, point\)/.test(body));
+  assert.ok(/intersectPlane\(ground, point\)/.test(body),'the grid is still reachable as a surface');
+  /* And it is only reachable there: a stroke in free space must not be pulled
+     onto the grid, which is what "my strokes only draw on the grid" was. */
+  const pointPicker=app.slice(app.indexOf('function pick3DAnnotationPoint'),app.indexOf('function previewAnnotationPoint'));
+  assert.ok(/if \(mode === 'surface'\) return pick\.surface;/.test(pointPicker),
+    'the grid fallback only applies when surface snapping is chosen');
   const viewport=app.indexOf('<div class="viewport">'),annotation=app.indexOf('<canvas id="annotation-canvas"'),layer=app.indexOf('<div class="layer-bar">');
   assert.ok(viewport>=0&&annotation>viewport&&layer>annotation,'annotation input canvas must stay inside the 3D viewport');
 });

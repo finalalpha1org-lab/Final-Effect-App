@@ -1910,3 +1910,49 @@ than saved as a video.
 Render Video now refuses when Filament is the selected engine: it used to fall
 through to the Eevee branch and record FE Eevee frames while the panel said
 Filament, which is the wrong engine by any reading.
+
+## Annotate only drew on the grid
+
+The picker raycast the scene, and when nothing was hit it intersected the
+ground plane at y = 0. That is the right fallback for a tool whose job is to
+mark surfaces and the wrong one for a tool that says it draws in 3D space: the
+grid was always there behind the model, so *every* stroke in empty space was
+pulled down onto it, and free space was unreachable from any camera angle.
+
+Blender's annotation tool draws on a plane through a fixed point, square to the
+camera, chosen when the stroke starts. The stroke then goes wherever the pointer
+points - over the model, beside it, in the air above it - with no surface
+involved. The plane is chosen once, on pointerdown; rebuilding it per
+pointermove would make it follow the camera and turn a line into soup.
+
+Three spaces are now selectable, because they mean different things and the old
+behaviour was genuinely useful for one of them:
+
+- **3D View Plane** (default) - a plane through the 3D cursor, square to the
+  camera. Free space, any orientation.
+- **Surface / Grid Snap** - the first visible mesh, or the grid. The old
+  behaviour, kept deliberately: tracing the surface of a model is what it was
+  good at and removing it would be a different regression.
+- **Depth under pointer** - a plane at the depth of whatever was under the first
+  touch, square to the camera. Lets a stroke hang in front of the thing the user
+  aimed at instead of jumping forward to the camera.
+
+A dot follows the pointer while the tool is armed, at the point a stroke would
+start. In the free-space modes that dot is the only feedback there is, because
+nothing under the pointer is going to be touched.
+
+Two things this turned up that were not about the plane:
+
+- The reticle and the strokes are meshes in the scene, and the export filter did
+  not know about annotations, so every stroke - and now the reticle dot - was
+  baked into the GLB, the Cycles upload and the Filament preview. Annotations
+  are excluded from export now; they are drawings over the scene, not part of
+  the model.
+- The Space control is re-synced when the panel opens, so what it shows is what
+  the tool will do.
+
+The geometry is tested against real three.js rather than by reading the code:
+the plane's normal is the camera's forward vector, every pointer position in the
+viewport maps onto it, the points span two independent directions rather than
+collapsing to a line, and a stroke through a cursor at y=2 stays at y=2 instead
+of y=0.

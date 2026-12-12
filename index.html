@@ -3789,8 +3789,17 @@ i.ico, i[data-ico]{font-style:normal}
             <button class="panel-close" onclick="closeFloatingPanel('annotation')"><i class="ico" data-ico="close" data-size="14" aria-hidden="true"></i></button>
           </div>
           <div class="panel-body">
-            <div class="panel-field" style="color:#94a3b8;font-size:11px;line-height:1.4;">Draw on visible 3D surfaces or the ground plane. Strokes are world-space lines inside the viewport, not screen-space marks.</div>
+            <div class="panel-field" style="color:#94a3b8;font-size:11px;line-height:1.4;">Strokes are world-space curves in the viewport. Pick where they land: free space in front of the camera, a surface, or the depth under your finger.</div>
             <div class="panel-field-row"><label>Mode:</label><button class="btn btn-sm" id="btn-anno-toggle" onclick="toggleAnnotationDraw()">Enable Draw</button></div>
+            <div class="panel-field-row">
+              <label for="anno-space-mode">Space:</label>
+              <select class="anim-select" id="anno-space-mode" style="width:100%;min-width:0;" onchange="setAnnotationSpaceMode(this.value)">
+                <option value="view" selected>3D View Plane (free space)</option>
+                <option value="surface">Surface / Grid Snap</option>
+                <option value="depth">Depth under pointer</option>
+              </select>
+            </div>
+            <div class="panel-field" id="anno-space-note" style="color:#7c8aa5;font-size:10px;line-height:1.4;">A plane through the 3D cursor, square to the camera. Draw anywhere, including empty space.</div>
             <div class="panel-field-row"><label>Color:</label><input type="color" id="anno-color" value="#f59e0b" style="height:28px;width:100%;border:none;background:none;cursor:pointer;" /></div>
             <div class="panel-field-row"><label>Size:</label><input type="range" id="anno-size" min="1" max="10" value="3" /></div>
             <button class="btn btn-danger btn-sm" onclick="clearAnnotations()">Eraser / Clear All</button>
@@ -6594,6 +6603,9 @@ function openFloatingPanel(name) {
   if (!panel) return;
   panel.style.display = 'flex';
   activeFloatingPanel = name;
+  /* The panel's controls have to describe the live state, not whatever they
+     were left showing. */
+  if (name === 'annotation') syncAnnotationPanel();
 
   const toolbar = getActiveToolbar();
   if (toolbar) {
@@ -7415,7 +7427,77 @@ function getAnnotationGroup(eng) {
   return annotationGroup;
 }
 
-function pick3DAnnotationPoint(event) {
+/* How a stroke chooses the surface it is drawn on.
+
+   Blender's annotation tool draws in open space: the stroke goes where the
+   pointer points, on a plane square to the camera through a fixed point, not
+   flat on the grid. This tool did the opposite - it picked the first mesh under
+   the pointer and otherwise fell back to the ground plane, so a stroke in empty
+   space was snapped down onto y = 0 and every annotation came out pinned to the
+   grid.
+
+   Three modes, because all three are useful and they disagree about what a
+   stroke means:
+     view    - a plane through the 3D cursor (or the origin), facing the camera.
+               This is the Blender behaviour: free space, any orientation.
+     surface - the first visible mesh or the ground plane. The old behaviour,
+               kept because tracing the surface of a model is what the old mode
+               was good at, and losing it would be a different regression.
+     depth   - the world depth under the first touch, facing the camera. Lets a
+               stroke hang in front of whatever was under the finger instead of
+               jumping in front of the camera.
+   The plane is fixed for the whole stroke, so dragging does not slide the
+   stroke along with the camera. */
+let annoSpaceMode = 'view';
+let annoStrokePlane = null;
+let annoPointer = null;          /* last NDC position, for the live reticle */
+let annoAnchor = null;
+
+function annotationSpaceMode() {
+  const el = getScreenElement('#anno-space-mode');
+  const value = el?.value || annoSpaceMode;
+  return ['view', 'surface', 'depth'].includes(value) ? value : 'view';
+}
+
+/* The point a view-plane stroke is anchored to: the 3D cursor if the scene has
+   one, the origin otherwise. Not the centre of the screen - a plane there would
+   move whenever the camera orbits, which is the bug in a different costume. */
+function annotationAnchorPoint(eng) {
+  const cursor = eng?.cursor3d?.position;
+  if (cursor && Number.isFinite(cursor.x) && Number.isFinite(cursor.y) && Number.isFinite(cursor.z)) {
+    return cursor.clone();
+  }
+  return new THREE.Vector3(0, 0, 0);
+}
+
+/* The camera's forward direction, in world space. */
+function annotationCameraDir(camera) {
+  const dir = new THREE.Vector3();
+  if (camera?.getWorldDirection) camera.getWorldDirection(dir);
+  return dir;
+}
+
+/* The plane a view-plane stroke is drawn on. Called once on pointerdown: a plane
+   rebuilt per pointermove would follow the camera and turn a stroke into soup. */
+function beginAnnotationPlane(eng, camera, anchor) {
+  const dir = annotationCameraDir(camera);
+  if (!dir.lengthSq()) return null;
+  annoAnchor = anchor ? anchor.clone() : annotationAnchorPoint(eng);
+  return new THREE.Plane().setFromNormalAndCoplanarPoint(dir.clone().normalize(), annoAnchor);
+}
+
+/* The plane for a depth stroke: square to the camera, through the point under
+   the first touch. Falls back to the anchor point when there is nothing under
+   it, which is the honest answer - the stroke has a depth, it just has no
+   surface to belong to. */
+function beginAnnotationDepthPlane(eng, camera, point) {
+  const dir = annotationCameraDir(camera);
+  if (!dir.lengthSq()) return null;
+  annoAnchor = (point || annotationAnchorPoint(eng)).clone();
+  return new THREE.Plane().setFromNormalAndCoplanarPoint(dir.clone().normalize(), annoAnchor);
+}
+
+function pick3DAnnotationSurface(event) {
   /* The core engine exposes its renderer as `r` (see the object at the end of
      the mount); there is no `renderer` key. Reading the wrong name returned
      undefined, the function returned null on its second line, and the whole
@@ -7431,6 +7513,7 @@ function pick3DAnnotationPoint(event) {
   const camera = eng.oc?.object || eng.viewportCamera || eng.sceneCamera;
   if (!camera) return null;
   const pointer = new THREE.Vector2(((event.clientX - rect.left) / rect.width) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1);
+  annoPointer = pointer.clone();
   const raycaster = new THREE.Raycaster();
   raycaster.setFromCamera(pointer, camera);
   const excluded = new Set([getAnnotationGroup(eng), eng.blenderCam, eng.blenderLight, eng.transformControls, eng.selectionBox, eng.cursor3d].filter(Boolean));
@@ -7442,12 +7525,101 @@ function pick3DAnnotationPoint(event) {
     }
     return true;
   });
+  let surface = null;
   if (hit) {
     const normal = hit.face.normal.clone().applyMatrix3(new THREE.Matrix3().getNormalMatrix(hit.object.matrixWorld)).normalize();
-    return hit.point.clone().addScaledVector(normal, .012);
+    surface = hit.point.clone().addScaledVector(normal, .012);
+  } else {
+    /* The grid, and only in surface mode. In the other two modes an empty-space
+       touch must stay in empty space. */
+    const ground = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), point = new THREE.Vector3();
+    surface = raycaster.ray.intersectPlane(ground, point) ? point : null;
   }
-  const ground = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), point = new THREE.Vector3();
-  return raycaster.ray.intersectPlane(ground, point) ? point : null;
+  return { camera, raycaster, pointer, surface };
+}
+
+/* The point a pointer event maps to, in world space, for the current stroke.
+   `start` means this is the pointerdown that opens the stroke, and is the only
+   time a plane is chosen. */
+function pick3DAnnotationPoint(event, start) {
+  const pick = pick3DAnnotationSurface(event);
+  if (!pick) return null;
+  /* An open stroke belongs to the plane it was started on. Reading the mode
+     again mid-stroke would let a dropdown change bend the rest of a line that
+     has already been drawn at another depth - so the plane, once chosen, is the
+     stroke's own. */
+  if (!start && annoStrokePlane) {
+    const hit = new THREE.Vector3();
+    return pick.raycaster.ray.intersectPlane(annoStrokePlane, hit) ? hit : null;
+  }
+
+  const mode = annotationSpaceMode();
+  if (mode === 'surface') return pick.surface;
+  if (start) {
+    annoStrokePlane = mode === 'depth'
+      ? beginAnnotationDepthPlane(FE.engines?.core, pick.camera, pick.surface)
+      : beginAnnotationPlane(FE.engines?.core, pick.camera);
+  }
+  if (!annoStrokePlane) return pick.surface;
+  const hit = new THREE.Vector3();
+  return pick.raycaster.ray.intersectPlane(annoStrokePlane, hit) ? hit : null;
+}
+
+/* A dot at the point a stroke would start, shown while Annotate is armed and
+   the pointer is over the viewport. In surface mode it reads as "this is the
+   surface you will draw on"; in the free-space modes it is the only thing that
+   says the stroke is not going to be snapped onto the grid. */
+let annoReticle = null;
+
+function annotationReticle() {
+  const eng = FE.engines?.core;
+  const group = getAnnotationGroup(eng);
+  if (!group) return null;
+  if (annoReticle?.parent === group) return annoReticle;
+  const size = Number(getScreenElement('#anno-size')?.value) || 3;
+  const radius = Math.min(.05, Math.max(.004, size * .005));
+  const material = new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: .85, depthTest: false });
+  annoReticle = new THREE.Mesh(new THREE.SphereGeometry(radius, 10, 8), material);
+  annoReticle.name = 'Annotation Reticle';
+  annoReticle.userData.isAnnotation = true;
+  annoReticle.userData.isHelper = true;
+  annoReticle.renderOrder = 999;
+  annoReticle.castShadow = false;
+  annoReticle.receiveShadow = false;
+  group.add(annoReticle);
+  return annoReticle;
+}
+
+/* Where a stroke would start, without opening one and without touching the
+   plane of a stroke that is already open. `updateAnnotationReticle` runs on
+   every pointermove, including the ones in the middle of a stroke, so it must
+   never call the picker with `start` - that would rebuild the plane under the
+   user's finger and the stroke would follow the camera. */
+function previewAnnotationPoint(event) {
+  const pick = pick3DAnnotationSurface(event);
+  if (!pick) return null;
+  const mode = annotationSpaceMode();
+  if (mode === 'surface') return pick.surface;
+  if (mode === 'depth') return pick.surface || annotationAnchorPoint(FE.engines?.core);
+  const plane = beginAnnotationPlane(FE.engines?.core, pick.camera, annotationAnchorPoint(FE.engines?.core));
+  if (!plane) return pick.surface;
+  const hit = new THREE.Vector3();
+  return pick.raycaster.ray.intersectPlane(plane, hit) ? hit : null;
+}
+
+function updateAnnotationReticle(event) {
+  const eng = FE.engines?.core;
+  if (!eng?.sc) return;
+  const point = previewAnnotationPoint(event);
+  const dot = annotationReticle();
+  if (!dot) return;
+  if (!point) { dot.visible = false; return; }
+  dot.visible = true;
+  dot.position.copy(point);
+}
+
+function hideAnnotationReticle() {
+  if (annoReticle) annoReticle.visible = false;
 }
 
 function ensureAnnotationLine(point) {
@@ -7478,6 +7650,10 @@ function appendAnnotationPoint(point) {
 }
 
 function finishAnnotationStroke() {
+  /* The plane belongs to one stroke. Keeping it would make the next stroke
+     start on the previous stroke's surface, which is not a thing the user can
+     see and so not a thing they could fix. */
+  annoStrokePlane = null;
   const line=annoCurrentLine;
   if(line&&annoPointCount>=2){
     const attr=line.geometry.attributes.position,points=[];
@@ -7491,13 +7667,57 @@ function finishAnnotationStroke() {
   annoCurrentLine=null;annoPositionArray=null;annoPointCount=0;
 }
 
+/* The Space selector. Each mode gets one line saying what it does, because the
+   difference between "a plane in front of the camera" and "the surface under
+   the pointer" is not visible until a stroke has already gone somewhere the
+   user did not want. */
+const ANNO_SPACE_NOTES = {
+  view: 'A plane through the 3D cursor, square to the camera. Draw anywhere, including empty space.',
+  surface: 'The first visible mesh, or the ground grid. Nothing is drawn in open space.',
+  depth: 'A plane at the depth of whatever is under the first touch, square to the camera.'
+};
+
+/* Panels are plain divs with display:none, so the control can outlive its own
+   state after a reload of the shell. Re-assert it whenever the panel opens. */
+function syncAnnotationPanel() {
+  const select = getScreenElement('#anno-space-mode');
+  const note = getScreenElement('#anno-space-note');
+  const mode = annotationSpaceMode();
+  if (select && select.value !== mode) select.value = mode;
+  if (note) note.textContent = ANNO_SPACE_NOTES[mode];
+  const btn = getScreenElement('#btn-anno-toggle');
+  if (btn) {
+    btn.textContent = isAnnoActive ? 'Disable Draw' : 'Enable Draw';
+    btn.style.background = isAnnoActive ? '#10b981' : '#1f222e';
+  }
+}
+window.syncAnnotationPanel = syncAnnotationPanel;
+
+function setAnnotationSpaceMode(mode) {
+  const next = ['view', 'surface', 'depth'].includes(mode) ? mode : 'view';
+  annoSpaceMode = next;
+  annoStrokePlane = null;
+  const el = getScreenElement('#anno-space-mode');
+  if (el && el.value !== next) el.value = next;
+  const note = getScreenElement('#anno-space-note');
+  if (note) note.textContent = ANNO_SPACE_NOTES[next];
+  FE.toast?.(next === 'surface' ? 'Annotations: surface / grid snap' : next === 'depth' ? 'Annotations: depth under pointer' : 'Annotations: 3D view plane');
+}
+window.setAnnotationSpaceMode = setAnnotationSpaceMode;
+
 function toggleAnnotationDraw() {
   isAnnoActive = !isAnnoActive;
   const btn = getScreenElement('#btn-anno-toggle');
   const cvs = getScreenElement('#annotation-canvas');
   if (btn) { btn.textContent = isAnnoActive ? 'Disable Draw' : 'Enable Draw'; btn.style.background = isAnnoActive ? '#10b981' : '#1f222e'; }
   if (cvs) cvs.style.pointerEvents = isAnnoActive ? 'auto' : 'none';
-  FE.toast(isAnnoActive ? '3D viewport drawing enabled' : '3D viewport drawing disabled');
+  if (!isAnnoActive) hideAnnotationReticle();
+  /* Say which space is armed. "drawing enabled" alone left the user to discover
+     the plane by accident. */
+  const mode = annotationSpaceMode();
+  FE.toast(isAnnoActive
+    ? (mode === 'surface' ? 'Drawing on surfaces and the grid' : mode === 'depth' ? 'Drawing at the depth under your finger' : 'Drawing in free 3D space')
+    : '3D viewport drawing disabled');
 }
 window.toggleAnnotationDraw = toggleAnnotationDraw;
 
@@ -7506,6 +7726,8 @@ function disableAnnotationDraw() {
   const btn = getScreenElement('#btn-anno-toggle'), cvs = getScreenElement('#annotation-canvas');
   if (btn) { btn.textContent = 'Enable Draw'; btn.style.background = '#1f222e'; }
   if (cvs) cvs.style.pointerEvents = 'none';
+  annoStrokePlane = null;
+  hideAnnotationReticle();
 }
 window.disableAnnotationDraw = disableAnnotationDraw;
 
@@ -7522,9 +7744,20 @@ window.addEventListener('DOMContentLoaded', () => {
   function bindAnnoEvents() {
     const cvs=getScreenElement('#annotation-canvas');if(!cvs||cvs._bound)return;cvs._bound=true;
     cvs.style.touchAction='none';cvs.style.pointerEvents=isAnnoActive?'auto':'none';
-    cvs.addEventListener('pointerdown',e=>{if(!isAnnoActive||e.button===2)return;const point=pick3DAnnotationPoint(e);if(!point)return;e.preventDefault();e.stopPropagation();isAnnoDrawing=ensureAnnotationLine(point);try{if(isAnnoDrawing)cvs.setPointerCapture(e.pointerId)}catch(_){}});
-    cvs.addEventListener('pointermove',e=>{if(!isAnnoDrawing||!isAnnoActive)return;e.preventDefault();e.stopPropagation();const point=pick3DAnnotationPoint(e);if(point)appendAnnotationPoint(point)});
-    const finish=e=>{if(!isAnnoDrawing)return;e?.preventDefault?.();e?.stopPropagation?.();isAnnoDrawing=false;finishAnnotationStroke()};
+    cvs.addEventListener('pointerdown',e=>{if(!isAnnoActive||e.button===2)return;const point=pick3DAnnotationPoint(e,true);if(!point)return;e.preventDefault();e.stopPropagation();isAnnoDrawing=ensureAnnotationLine(point);try{if(isAnnoDrawing)cvs.setPointerCapture(e.pointerId)}catch(_){}});
+    cvs.addEventListener('pointermove',e=>{
+      if(!isAnnoActive)return;
+      /* In a free-space mode the picker needs the pointer even when nothing is
+         under it: the reticle is the only feedback that says where the stroke
+         will go, and a stroke on the view plane needs no surface at all. */
+      if(!isAnnoDrawing){updateAnnotationReticle(e);return;}
+      e.preventDefault();e.stopPropagation();
+      const point=pick3DAnnotationPoint(e,false);
+      if(point)appendAnnotationPoint(point);
+      updateAnnotationReticle(e);
+    });
+    const finish=e=>{if(!isAnnoDrawing)return;e?.preventDefault?.();e?.stopPropagation?.();isAnnoDrawing=false;finishAnnotationStroke();hideAnnotationReticle()};
+    cvs.addEventListener('pointerleave',()=>{if(!isAnnoDrawing)hideAnnotationReticle()});
     cvs.addEventListener('pointerup',finish);cvs.addEventListener('pointercancel',finish);cvs.addEventListener('lostpointercapture',finish);
   }
   bindAnnoEvents();document.addEventListener('fe:screen',()=>setTimeout(bindAnnoEvents,50));

@@ -40,6 +40,11 @@
       if (isGizmoAncestor(node)) return true;
       if (HELPER_FLAGS.some((flag) => node[flag] === true)) return true;
       if (node.userData && (node.userData.isEditorHelper === true || node.userData.feExcludeFromExport === true)) return true;
+      /* Annotations are drawings in the scene, not part of the model. They are
+         world-space meshes, so without this they were baked into every export -
+         the GLB, the Cycles scene and the Filament preview all carried the
+         strokes and the reticle dot. */
+      if (node.userData && node.userData.isAnnotation === true) return true;
       if (node.userData && node.userData.feOnionGhost) return true;
       if (HELPER_NAMES.has(node.name)) return true;
     }
