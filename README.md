@@ -1,6 +1,6 @@
-# Final Effect 3D — C++20 Core Engine + Cross-Platform Mobile & Desktop Creation Suite
+# Final Effect 3D — C++20 Core Engine + Cross-Platform Mobile & web Creation Suite
 
-**Final Effect 3D** is an all-in-one 3D, Animation, Sculpting, Simulation and Rendering suite designed for **mobile editors first** (Android & iOS touch workflows, 9:16 Reels/Shorts & 16:9 Cinema) while scaling cleanly to **Desktop & Web**.
+**Final Effect 3D** is an all-in-one 3D, Animation, Sculpting, Simulation and Rendering suite designed for **mobile editors first** (Android & iOS touch workflows, 9:16 Reels/Shorts & 16:9 Cinema) while scaling cleanly to **mobile & Web**.
 
 ## Architecture: C++20 Core Engine + Thin HTML/JS UI
 
