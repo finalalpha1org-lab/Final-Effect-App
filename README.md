@@ -82,30 +82,6 @@ imports the compressed file with the decoder removed and requires that to fail.
 Without the second half, the first would pass on a fixture that had quietly
 stopped being compressed.
 
-## A second render engine: Filament
-
-Our render engine is three.js, and it stays that engine: it draws the
-workspace, the modifiers and the materials exactly as before. Alongside it, in
-the **Render Engine panel's own dropdown**, is **Filament** — Google's physically
-based renderer
-([Filament](https://github.com/google/filament), Apache-2.0) on its own canvas.
-That is the Blender arrangement: FE Cycles, FE Eevee and Filament are three
-entries in one list, picked where engines are picked, rather than a studio of
-its own on the home screen.
-
-The separation is enforced, not merely intended: `render-filament.js` never
-mentions `FE.engines.core`, and a test fails if it does. It is not in the
-workspace bundle and has no `<script>` tag, so the 3.5 MB runtime is fetched
-only when Filament is actually chosen. If the download fails — or the build is
-the offline one, which cannot fetch anything — the panel says so and the other
-two engines still render. The workspace never depended on it.
-
-**What is not claimed:** Filament needs a real WebGL2 context (`Engine.create()`
-calls `getContext`), so it cannot be exercised headless in CI. The tests assert
-the separation, the laziness, and the camera and light signatures against the
-shipped `.d.ts`. They do not assert that it draws correctly; that needs a
-browser.
-
 ## Build & Test Commands
 
 ```bash
