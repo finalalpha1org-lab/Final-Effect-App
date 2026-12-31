@@ -211,16 +211,8 @@ test('an unknown file still fails with the fast-path message and does not load a
 });
 
 
-test('the portable build carries assimp inlined, and it still converts with no network', async () => {
-  /* The offline promise, tested against the actual artifact rather than the
-     source: extract the base64 the build embedded, decode it, and run the real
-     conversion. A fetch is never available in this process, so anything that
-     tried to download would fail here. */
-  const html = readFileSync('Final-Effect-3D-Standalone.html', 'utf8');
-  const match = html.match(/window\.__FE_ASSIMP_WASM_BASE64__\s*=\s*"([^"]*)"/);
-  assert.ok(match, 'the build inlined the assimp runtime into the portable file');
-
-  const wasm = Buffer.from(match[1], 'base64');
+test('the vendored assimp WASM converts without network using supplied bytes', async () => {
+  const wasm = readFileSync('vendor/assimpjs/assimpjs.wasm');
   assert.equal(wasm.subarray(0, 4).toString('hex'), '0061736d', 'it decodes to a real wasm module');
   assert.ok(wasm.length > 1_000_000);
 
@@ -228,7 +220,7 @@ test('the portable build carries assimp inlined, and it still converts with no n
      it re-reads the inlined bytes instead of the module cached by earlier
      tests, then run one real conversion. */
   const savedBase64 = globalThis.__FE_ASSIMP_WASM_BASE64__;
-  globalThis.__FE_ASSIMP_WASM_BASE64__ = match[1];
+  globalThis.__FE_ASSIMP_WASM_BASE64__ = wasm.toString('base64');
   ctx.FEAssimp.__resetForTest();
   try {
     const out = await asBrowser(() => ctx.FEAssimp.convertToGltf([{ name: 'q.stl', bytes: binaryStl(QUAD) }]));

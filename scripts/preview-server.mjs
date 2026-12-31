@@ -45,10 +45,6 @@ export function newestExisting(candidates) {
 function resolveAsset(urlPath) {
   let clean = decodeURIComponent(urlPath.split("?")[0] || "/");
   let forceDownloadName = null;
-  if (clean === "/download/Final-Effect-3D-Standalone.html") {
-    clean = "/Final-Effect-3D-Standalone.html";
-    forceDownloadName = "Final-Effect-3D-Standalone.html";
-  }
   if (clean === "/") clean = "/index.html";
   const rel = clean.replace(/^\/+/, "");
   if (rel.includes("..")) return null;
@@ -97,6 +93,12 @@ function engineStamp() {
 }
 
 const server = http.createServer((req, res) => {
+  const pathname = (req.url || "").split("?")[0];
+  if (pathname === "/download/Final-Effect-3D-Standalone.html" || pathname === "/Final-Effect-3D-Standalone.html") {
+    res.writeHead(410, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
+    res.end("Standalone download has been retired.");
+    return;
+  }
   if ((req.url || "").split("?")[0] === "/__engine-stamp") {
     const stamp = engineStamp();
     res.writeHead(stamp ? 200 : 404, {

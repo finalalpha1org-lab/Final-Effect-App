@@ -1,13 +1,8 @@
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    if ((request.method === "GET" || request.method === "HEAD") && url.pathname === "/download/Final-Effect-3D-Standalone.html") {
-      const assetUrl = new URL("/Final-Effect-3D-Standalone.html", url);
-      const assetResponse = await env.ASSETS.fetch(new Request(assetUrl, { method: request.method, headers: request.headers }));
-      if (assetResponse.status === 404) return assetResponse;
-      const headers = new Headers(assetResponse.headers);
-      headers.set("Content-Disposition", 'attachment; filename="Final-Effect-3D-Standalone.html"');
-      return new Response(request.method === "HEAD" ? null : assetResponse.body, { status: assetResponse.status, headers });
+    if (url.pathname === "/download/Final-Effect-3D-Standalone.html" || url.pathname === "/Final-Effect-3D-Standalone.html") {
+      return new Response("Standalone download has been retired.", { status: 410, headers: { "Cache-Control": "no-store", "Content-Type": "text/plain; charset=utf-8" } });
     }
     const assetResponse = await env.ASSETS.fetch(request);
     if (assetResponse.status !== 404) return assetResponse;
