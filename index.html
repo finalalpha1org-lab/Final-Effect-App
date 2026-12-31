@@ -11756,6 +11756,7 @@ function setTimelineCurrentFrame(frame, options = {}) {
     timelineConfig._physicsDirty = false;
   }
 
+  applyJoltCollisionFrame(timelineConfig.currentFrame);
   renderTimelineRulerCanvas();
 }
 window.setTimelineCurrentFrame = setTimelineCurrentFrame;
@@ -11773,6 +11774,73 @@ function updateTimelineFPS(fps) {
   timelineConfig.fps = fps || 30;
 }
 window.updateTimelineFPS = updateTimelineFPS;
+
+/* Jolt Collision modifier scene cache. Experimental and memory-only. */
+let joltCollisionCache = null, joltCollisionGeneration = 0, joltCollisionBusy = false;
+function clearJoltCollisionCache(notify) {
+  joltCollisionGeneration++;
+  const record = joltCollisionCache;
+  joltCollisionCache = null;
+  if (record) for (const entry of record.entries.values()) {
+    if (entry.object.parent === record.scene) {
+      entry.object.position.copy(entry.position);
+      entry.object.quaternion.copy(entry.rotation);
+      entry.object.updateMatrixWorld(true);
+    }
+  }
+  if (notify) FE.toast(record ? 'Jolt collision bake cleared' : 'No Jolt collision bake');
+}
+function applyJoltCollisionFrame(frame) {
+  const record = joltCollisionCache;
+  if (!record) return;
+  if (FE.engines?.core?.sc !== record.scene || record.cache.fps !== Number(timelineConfig.fps) ||
+      record.cache.startFrame !== Math.round(timelineConfig.startFrame) || record.cache.endFrame !== Math.round(timelineConfig.endFrame)) {
+    clearJoltCollisionCache(false); return;
+  }
+  for (const entry of record.entries.values()) {
+    if (entry.object.parent !== record.scene || !entry.object.userData?.modStack?.some(m => m.enabled && m.name === 'Collision' && m.values?.['Jolt Role'] === entry.role)) {
+      clearJoltCollisionCache(false); return;
+    }
+  }
+  const poses = record.cache.frames[Math.round(frame) - record.cache.startFrame];
+  if (!poses) return;
+  for (const [id, pose] of Object.entries(poses)) {
+    const obj = record.entries.get(id)?.object;
+    if (!obj) continue;
+    obj.position.fromArray(pose.position);
+    obj.quaternion.fromArray(pose.rotation);
+    obj.updateMatrixWorld(true);
+  }
+}
+async function bakeJoltCollisionScene() {
+  if (joltCollisionBusy) { FE.toast('Jolt bake is already running'); return; }
+  if (joltCollisionCache) { FE.toast('Clear the Jolt collision bake before rebaking'); return; }
+  const scene = FE.engines?.core?.sc;
+  if (!scene) { FE.toast('Open a scene first'); return; }
+  const generation = ++joltCollisionGeneration;
+  joltCollisionBusy = true;
+  try {
+    const api = await import('./jolt-collision.js');
+    const {bodies, objects} = api.collectJoltCollisionBodies(scene);
+    if (!bodies.some(b => b.role === 'active')) throw Error('Set a Collision modifier to Active first');
+    const fingerprint = JSON.stringify(bodies);
+    const entries = new Map(bodies.map(b => {
+      const object = objects.get(b.id);
+      return [b.id,{object,role:b.role === 'active' ? 'Active' : 'Passive',position:object.position.clone(),rotation:object.quaternion.clone()}];
+    }));
+    const cache = await api.bakeJoltScene({bodies,startFrame:Math.round(timelineConfig.startFrame),endFrame:Math.round(timelineConfig.endFrame),fps:Number(timelineConfig.fps)});
+    if (generation !== joltCollisionGeneration || FE.engines?.core?.sc !== scene ||
+        fingerprint !== JSON.stringify(api.collectJoltCollisionBodies(scene).bodies) ||
+        cache.startFrame !== Math.round(timelineConfig.startFrame) || cache.endFrame !== Math.round(timelineConfig.endFrame) || cache.fps !== Number(timelineConfig.fps))
+      throw Error('Scene or timeline changed during bake; bake again');
+    joltCollisionCache = {scene,entries,cache};
+    setTimelineCurrentFrame(cache.startFrame,{clampRange:true});
+    FE.toast('Jolt Collision scene baked in memory; scrub the timeline');
+  } catch (error) {
+    console.error('[Jolt Collision]', error);
+    FE.toast('Jolt Collision bake failed: ' + (error?.message || error));
+  } finally { joltCollisionBusy = false; }
+}
 
 function rebakePhysicsSimulation() {
   resetAllPhysicsSimulations();
@@ -12174,6 +12242,7 @@ const modifiersData = {
   ],
   Physics: [
     {name:"Collision", fields:[
+      ["Jolt Role","select",["Off","Active","Passive"]],
       ["Collision Quality","range",1,12,5,1],["Particle Collision","check",true],["Cloth/Soft Body Collision","check",true],
       ["Outer Thickness","range",0,1,.02,.005],["Inner Thickness","range",0,1,.02,.005],
       ["Particle Damping","range",0,1,.1,.01],["Particle Friction","range",0,1,.2,.01],["Cloth Friction","range",0,1,.5,.01],
@@ -13322,6 +13391,7 @@ function duplicateModifierInStack(source) {
 }
 
 function removeModifierFromStack(id) {
+  clearJoltCollisionCache(false);
   const targetObj = getActiveObjectMesh();
   if (targetObj) {
     targetObj.userData.modStack = (targetObj.userData.modStack || []).filter(m => m.id !== id);
@@ -13352,6 +13422,7 @@ function moveModifierInStack(id, direction) {
 }
 
 function toggleModifierInStack(id) {
+  clearJoltCollisionCache(false);
   const targetObj = getActiveObjectMesh();
   if (!targetObj) return;
   const stack = targetObj.userData.modStack || [];
@@ -13515,6 +13586,7 @@ function createModifierField(mod, index, field) {
       select.appendChild(opt);
     });
     select.onchange = () => {
+      if (mod.name === 'Collision' && label === 'Jolt Role') clearJoltCollisionCache(false);
       mod.values[label] = select.value;
       if (mod.name === 'Surface Deform' && label === 'Target Object') mod.surfaceBinding = null;
       const targetObj = getActiveObjectMesh ? getActiveObjectMesh() : null;
@@ -13779,6 +13851,18 @@ function renderModifierStack() {
       advBtn.onclick = () => { const open = advancedWrap.style.display !== "none"; advancedWrap.style.display = open ? "none" : "block"; advBtn.textContent = advLabel(!open); };
       body.appendChild(advBtn);
       body.appendChild(advancedWrap);
+    }
+    if (mod.name === "Collision") {
+      const hint = document.createElement('div');
+      hint.className = 'mod-help-text';
+      hint.textContent = 'Jolt scene bake: root-level centered boxes only. Set each Collision modifier to Active or Passive, then bake. Cache is in memory; clear before editing transforms.';
+      body.appendChild(hint);
+      const bake = document.createElement('button');
+      bake.className = 'small-btn'; bake.textContent = 'Bake Jolt Collision Scene';
+      bake.onclick = bakeJoltCollisionScene; body.appendChild(bake);
+      const clear = document.createElement('button');
+      clear.className = 'small-btn'; clear.textContent = 'Clear Jolt Collision Bake';
+      clear.onclick = () => clearJoltCollisionCache(true); body.appendChild(clear);
     }
     if (mod.name === "Lattice") {
       const cageBtn = document.createElement('button');

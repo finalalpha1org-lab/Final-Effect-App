@@ -19,6 +19,13 @@ if (existsSync("src/modifier-entry.mjs")) {
 rmSync("build", { recursive: true, force: true });
 mkdirSync("build/client", { recursive: true });
 
+await esbuildBundle({
+  entryPoints: ["src/jolt-collision-entry.mjs"],
+  bundle: true, format: "esm", platform: "browser",
+  external: ["node:*"], target: "es2020",
+  outfile: "build/client/jolt-collision.js",
+});
+
 const hasPublicDir = existsSync("public/index.html");
 const srcPath = (name) => (hasPublicDir ? `public/${name}` : name);
 
