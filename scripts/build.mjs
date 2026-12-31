@@ -2,7 +2,6 @@ import { build as esbuildBundle, transform } from "esbuild";
 import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { execSync } from "node:child_process";
-import { createStandaloneAppHtml } from "./standalone-html.mjs";
 import "./build-cpp-wasm.mjs";
 
 if (existsSync("src/modifier-entry.mjs")) {
@@ -36,7 +35,7 @@ if (hasPublicDir) {
     "index.html",
     "fe-icons.js",
     "fe-taa.js",
-    "render-capture.js",
+    "fe-delta.js", "render-capture.js",
     "render-preview.js",
     "render-export.js",
       "workspace-export.js",
@@ -146,14 +145,10 @@ mkdirSync("build/client/vendor/meshoptimizer", { recursive: true });
 copyFileSync("vendor/meshoptimizer/meshopt_decoder.js", "build/client/vendor/meshoptimizer/meshopt_decoder.js");
 copyFileSync("vendor/meshoptimizer/LICENSE.md", "build/client/vendor/meshoptimizer/LICENSE.md");
 
-const threeVendorSources = new Map(
-  THREE_VENDOR.filter(([name]) => name.endsWith(".js")).map(([name, from]) => [name, readFileSync(threeSource(name, from), "utf8")])
-);
-
 const minifiableJs = [
   "fe-icons.js",
   "fe-taa.js",
-  "render-capture.js",
+  "fe-delta.js", "render-capture.js",
   "render-preview.js",
   "render-export.js",
   "workspace-export.js",
@@ -215,7 +210,7 @@ const optimizedIndexHtml = await minifyInlineScripts(readFileSync(srcPath("index
 const WORKSPACE_SCRIPTS = [
   "fe-icons.js",
   "edit-mode.js",
-  "render-capture.js",
+  "fe-delta.js", "render-capture.js",
   "render-preview.js",
   "render-export.js",
   "workspace-export.js",
@@ -305,74 +300,7 @@ function stampBuild(html) {
 
 writeFileSync("build/client/index.html", stampBuild(bundlableIndexHtml));
 
-const cppWasmBase64 = readFileSync("build/client/fe_core_engine.wasm").toString("base64");
-const simWasmBase64 = existsSync("build/client/simulation_solver.wasm")
-  ? readFileSync("build/client/simulation_solver.wasm").toString("base64")
-  : "";
-
-const standaloneAppHtml = createStandaloneAppHtml(
-  readFileSync(srcPath("index.html"), "utf8"),
-  {
-    volumeAtlas: readFileSync(srcPath("volume-atlas.js"), "utf8"),
-    feIcons: readFileSync(srcPath("fe-icons.js"), "utf8"),
-    feTaa: readFileSync(srcPath("fe-taa.js"), "utf8"),
-    volumeLibrary: readFileSync(srcPath("volume-library.js"), "utf8"),
-    fePoly: readFileSync(srcPath("fe-poly.js"), "utf8"),
-    feProject: readFileSync(srcPath("fe-project.js"), "utf8"),
-    simulationCore: readFileSync(srcPath("simulationCore.js"), "utf8"),
-    modifierEngine: readFileSync(srcPath("modifier-engine.js"), "utf8"),
-    feCppEngine: readFileSync(srcPath("fe-cpp-engine.js"), "utf8"),
-    feHotReload: readFileSync(srcPath("fe-hot-reload.js"), "utf8"),
-    renderCapture: readFileSync(srcPath("render-capture.js"), "utf8"),
-    renderPreview: readFileSync(srcPath("render-preview.js"), "utf8"),
-    renderExport: readFileSync(srcPath("render-export.js"), "utf8"),
-    workspaceExport: readFileSync(srcPath("workspace-export.js"), "utf8"),
-    workspaceImport: readFileSync(srcPath("workspace-import.js"), "utf8"),
-    workspaceGltfResolve: readFileSync(srcPath("workspace-gltf-resolve.js"), "utf8"),
-    workspaceAssimp: readFileSync(srcPath("workspace-assimp.js"), "utf8"),
-    assimpjs: readFileSync(srcPath("vendor/assimpjs/assimpjs.js"), "utf8"),
-    renderFilament: readFileSync(srcPath("render-filament.js"), "utf8"),
-    editMode: readFileSync(srcPath("edit-mode.js"), "utf8"),
-    cppWasmBase64,
-    simWasmBase64,
-    volumeLibraryBase64: readFileSync(srcPath("volume-library.bin")).toString("base64"),
-    /* assimp's runtime is embedded so an installed, offline copy can still open
-       the 40+ assimp formats - the tradeoff chosen for it deliberately. Filament
-       is NOT embedded: it is a render engine behind a UI switch, and 3.5 MB in
-       every download for a mode most people never pick is not a good trade. */
-    assimpWasmBase64: readFileSync(srcPath("vendor/assimpjs/assimpjs.wasm")).toString("base64"),
-  }
-);
-/* A single-file download has no sibling files, so the vendored three.js is
-   inlined there even though the served app keeps it as a cacheable request. */
-function inlineVendoredThree(html) {
-  let out = html;
-  /* meshopt sits outside vendor/three, so it is inlined by its own path. */
-  const meshoptTag = /<script[^>]*src=["']\.?\/?vendor\/meshoptimizer\/meshopt_decoder\.js["'][^>]*>\s*<\/script>/;
-  if (meshoptTag.test(out)) {
-    const source = readFileSync("vendor/meshoptimizer/meshopt_decoder.js", "utf8");
-    out = out.replace(meshoptTag, () => `<script>\n${source}\n</script>`);
-  }
-  /* Files outside vendor/three need their own rules. render-filament.js is a
-     second engine's mount code (its .wasm stays external by design); the
-     assimp glue is 130 KB of emscripten that the single-file build cannot
-     fetch. */
-  for (const [pattern, source] of [
-    [/<script[^>]*src=["']\.?\/?render-filament\.js["'][^>]*>\s*<\/script>/, readFileSync(srcPath("render-filament.js"), "utf8")],
-    [/<script[^>]*src=["']\.?\/?vendor\/assimpjs\/assimpjs\.js["'][^>]*>\s*<\/script>/, readFileSync(srcPath("vendor/assimpjs/assimpjs.js"), "utf8")],
-  ]) {
-    if (pattern.test(out)) out = out.replace(pattern, () => `<script>\n${source}\n</script>`);
-  }
-  for (const [name, source] of threeVendorSources) {
-    const escaped = name.replace(".", "\\.");
-    const tag = new RegExp(`<script[^>]*src=["']\\.?/?vendor/three/${escaped}["'][^>]*>\\s*</script>`);
-    if (!tag.test(out)) continue;
-    out = out.replace(tag, () => `<script>\n${source}\n</script>`);
-  }
-  return out;
-}
-writeFileSync("build/client/Final-Effect-3D-Standalone.html", inlineVendoredThree(stampBuild(standaloneAppHtml)));
-writeFileSync("Final-Effect-3D-Standalone.html", inlineVendoredThree(standaloneAppHtml));
+// The single-file standalone build is retired; ship the modular application only.
 
 /* Keep the worker/asset manifest contract used by the camelAI deploy path. */
 mkdirSync("build/server", { recursive: true });

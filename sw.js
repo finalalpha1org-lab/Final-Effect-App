@@ -9,7 +9,7 @@ const CORE_ASSETS = [
   './fe_core_engine.wasm',
   './fe-icons.js',
   './fe-taa.js',
-  './render-capture.js',
+  './fe-delta.js', './render-capture.js',
   './render-preview.js',
   './render-export.js',
   './workspace-export.js',

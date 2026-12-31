@@ -4050,6 +4050,7 @@ i.ico, i[data-ico]{font-style:normal}
 <script src="fe-poly.js"></script>
 <script src="fe-project.js"></script>
 <script src="fe-hot-reload.js"></script>
+<script src="fe-delta.js"></script>
 <script src="fe-cpp-engine.js"></script>
 
 <script>
@@ -4334,7 +4335,7 @@ function saveCurrentProjectAsRecent() {
   const eng = FE.engines?.[sid];
   if (sid === 'core' && eng) {
     if (typeof getAllSceneMeshes === 'function') {
-      objectCount = getAllSceneMeshes().length + (eng.blenderCam ? 1 : 0) + (eng.blenderLight ? 1 : 0);
+      objectCount = new Set(Object.values(eng.customObjects || {})).size + (eng.cube ? 1 : 0) + (eng.blenderCam ? 1 : 0) + (eng.blenderLight ? 1 : 0);
     }
   }
 
@@ -4435,7 +4436,7 @@ async function runGlobalAutosave({silent=true,force=false}={}){if(autosaveInProg
 function startGlobalAutosave(){if(globalAutosaveTimer){clearInterval(globalAutosaveTimer);globalAutosaveTimer=null}if(GLOBAL_SETTINGS.autoSave)globalAutosaveTimer=setInterval(()=>runGlobalAutosave({silent:true}),GLOBAL_SETTINGS.autoSaveMinutes*60000)}
 async function saveProjectNow(){const ok=await runGlobalAutosave({silent:true,force:true});if(ok)FE.toast('Project saved locally on this device');else FE.toast('Open an active studio before saving');}
 window.saveProjectNow=saveProjectNow;
-async function restoreAutosaveForStudio(studio){if(autosaveRestoreAttempted.has(studio))return;autosaveRestoreAttempted.add(studio);try{const saved=await loadLocalAutosave(studio);if(!saved?.payload)return false;if(studio==='core'){const engine=FE.engines?.core;if(engine?.restoreAutosave){await engine.restoreAutosave(saved.payload);FE.toast('Recovered last Workspace auto-save')}}return true}catch(error){console.warn('[Auto-save recovery]',error);return false}}
+async function restoreAutosaveForStudio(studio){if(autosaveRestoreAttempted.has(studio))return;autosaveRestoreAttempted.add(studio);window.FECppEngine?.wrapAutosave?.();try{const saved=await loadLocalAutosave(studio);if(!saved?.payload)return false;if(studio==='core'){const engine=FE.engines?.core;if(engine?.restoreAutosave){await engine.restoreAutosave(saved.payload);FE.toast('Recovered last Workspace auto-save')}}return true}catch(error){console.warn('[Auto-save recovery]',error);return false}}
 function syncGlobalSettingsUI() {
   const chkGrid = document.getElementById('set-grid');
   if (chkGrid) chkGrid.checked = !!GLOBAL_SETTINGS.grid;
@@ -6279,6 +6280,29 @@ const PRIMITIVE_MESHES = {
    out to the radius has no pole at all: all six faces are subdivided into
    squares, the squares stay quads after the projection, and the editor shows a
    surface with no triangle anywhere in it. */
+/* A project has to survive both IndexedDB (no functions) and JSON (no typed
+   arrays). userData.feEditCage is a live BufferGeometry and carries both, so it
+   is packed into plain data on save and rebuilt on load. */
+function feSavable(v){
+  if(typeof v==='function')return undefined;
+  if(!v||typeof v!=='object')return v;
+  if(ArrayBuffer.isView(v))return{__feTA:v.constructor.name,v:Array.from(v)};
+  if(v.isBufferGeometry){const a={};for(const[k,x]of Object.entries(v.attributes))a[k]={n:x.itemSize,v:feSavable(x.array)};return{__feGeo:{a,i:v.index?feSavable(v.index.array):null,u:feSavable(v.userData)}}}
+  if(Array.isArray(v))return v.map(feSavable);
+  const o={};for(const k of Object.keys(v))o[k]=feSavable(v[k]);return o;
+}
+function feRevive(v){
+  if(!v||typeof v!=='object'||ArrayBuffer.isView(v))return v;
+  if(v.__feTA)return new window[v.__feTA](v.v);
+  if(v.__feGeo){const g=new THREE.BufferGeometry(),d=v.__feGeo;for(const[k,x]of Object.entries(d.a))g.setAttribute(k,new THREE.BufferAttribute(feRevive(x.v),x.n));if(d.i)g.setIndex(new THREE.BufferAttribute(feRevive(d.i),1));g.userData=feRevive(d.u)||{};return g}
+  if(Array.isArray(v))return v.map(feRevive);
+  const o={};for(const k of Object.keys(v))o[k]=feRevive(v[k]);return o;
+}
+// Restore the edited geometry rather than discarding the parsed copy.
+// Do not dispose the previous geometry: history or another object may share it.
+function feRestoreCubeGeometry(cube, restored) {
+  if (restored.geometry) cube.geometry = restored.geometry;
+}
 function createQuadSphereGeometry(radius = 0.85, segments = 12) {
   const geometry = new THREE.BoxGeometry(radius * 2, radius * 2, radius * 2, segments, segments, segments);
   const position = geometry.attributes.position;
@@ -6293,6 +6317,9 @@ function createQuadSphereGeometry(radius = 0.85, segments = 12) {
   geometry.computeVertexNormals();
   geometry.computeBoundingBox();
   geometry.computeBoundingSphere();
+  /* No longer a box: without this, toJSON saves only the box parameters. */
+  geometry.type = 'BufferGeometry';
+  delete geometry.parameters;
   return geometry;
 }
 
@@ -9318,8 +9345,8 @@ FE.register('core',{
     history.commitPending=key=>{const pending=history.pending;history.pending=null;return pending?commitHistory(key||pending.key,pending.state):false};
     this.history=history;this.commitHistory=commitHistory;this.undo=undoHistory;this.redo=redoHistory;this.setHistoryLimit=v=>{const n=Number(v);if(Number.isFinite(n)){history.limit=Math.min(1000,Math.max(1,Math.round(n)));trimHistoryStack(history.undo);trimHistoryStack(history.redo)}};
     const transformJSON=o=>({position:o.position.toArray(),quaternion:o.quaternion.toArray(),scale:o.scale.toArray(),visible:o.visible});
-    this.serializeAutosave=()=>{const seen=new Set(),custom=[];for(const[key,obj]of Object.entries(this.customObjects||{})){if(!obj||seen.has(obj))continue;seen.add(obj);try{custom.push({key,json:obj.toJSON()})}catch(error){console.warn('[Auto-save] Skipping unsupported object:',obj.name,error)}}return{version:1,studio:'core',savedAt:Date.now(),cube:this.cube?.parent===sc?this.cube.toJSON():null,custom,camera:{viewport:transformJSON(viewportCamera),scene:transformJSON(sceneCamera),sceneTarget:sceneCameraTarget.toArray(),orbitTarget:oc.target.toArray(),isCameraView,activeObject,shading:currentShadingMode,exposure:r.toneMappingExposure,light:this.blenderLight?{position:this.blenderLight.position.toArray(),quaternion:this.blenderLight.quaternion.toArray(),scale:this.blenderLight.scale.toArray(),visible:this.blenderLight.visible,intensity:this.blenderLight.light.intensity,color:this.blenderLight.light.color.getHex()}:null,cameraHelper:this.blenderCam?{position:this.blenderCam.position.toArray(),quaternion:this.blenderCam.quaternion.toArray(),scale:this.blenderCam.scale.toArray(),visible:this.blenderCam.visible}:null}}};
-    this.restoreAutosave=async data=>{if(!data||data.version!==1)return false;const loader=new THREE.ObjectLoader();try{if(data.cube){const restored=loader.parse(data.cube);if(restored.geometry&&restored.geometry!==cube.geometry)restored.geometry.dispose();cube.material=restored.material;cube.position.copy(restored.position);cube.quaternion.copy(restored.quaternion);cube.scale.copy(restored.scale);cube.visible=restored.visible;cube.userData=cloneHistoryData(restored.userData||{});if(cube.parent!==sc)sc.add(cube);this.cube=cube}else{sc.remove(cube);this.cube=null}for(const obj of new Set(Object.values(this.customObjects||{})))if(obj?.parent===sc)sc.remove(obj);this.customObjects={};for(const item of data.custom||[]){if(!item?.json||!item.key)continue;const obj=loader.parse(item.json);sc.add(obj);this.customObjects[item.key]=obj}const camData=data.camera||{},applyPose=(camera,state)=>{if(!camera||!state)return;if(state.position)camera.position.fromArray(state.position);if(state.quaternion)camera.quaternion.fromArray(state.quaternion);if(state.scale)camera.scale.fromArray(state.scale);if(state.visible!==undefined)camera.visible=state.visible;camera.updateProjectionMatrix?.();camera.updateMatrixWorld(true)};applyPose(viewportCamera,camData.viewport);applyPose(sceneCamera,camData.scene);if(camData.sceneTarget)sceneCameraTarget.fromArray(camData.sceneTarget);if(camData.orbitTarget)oc.target.fromArray(camData.orbitTarget);if(camData.light){if(blenderLight.parent!==sc)sc.add(blenderLight);this.blenderLight=blenderLight;this.light=blenderLight.light;blenderLight.position.fromArray(camData.light.position||[0,0,0]);blenderLight.quaternion.fromArray(camData.light.quaternion||[0,0,0,1]);blenderLight.scale.fromArray(camData.light.scale||[1,1,1]);blenderLight.visible=camData.light.visible!==false;blenderLight.light.intensity=Number(camData.light.intensity)||0;blenderLight.light.color.setHex(camData.light.color||0xffffff)}else{sc.remove(blenderLight);this.blenderLight=null;this.light=null}if(camData.cameraHelper){if(blenderCam.parent!==sc)sc.add(blenderCam);this.blenderCam=blenderCam;blenderCam.position.fromArray(camData.cameraHelper.position||[0,0,0]);blenderCam.quaternion.fromArray(camData.cameraHelper.quaternion||[0,0,0,1]);blenderCam.scale.fromArray(camData.cameraHelper.scale||[1,1,1]);blenderCam.visible=camData.cameraHelper.visible!==false}else{sc.remove(blenderCam);this.blenderCam=null}isCameraView=!!camData.isCameraView;currentShadingMode=camData.shading||'solid';if(Number.isFinite(camData.exposure))r.toneMappingExposure=camData.exposure;const recoveredDefaultMesh=this.cube?.parent===sc?'cube':Object.keys(this.customObjects||{}).find(id=>{const obj=this.customObjects[id];return !!obj&&obj.parent===sc&&(obj.isMesh||typeof obj.getObjectByProperty==='function')})||Object.keys(this.customObjects||{})[0]||'none';activeObject=recoveredDefaultMesh;window.sceneCube=this.cube||null;window.activeLight=this.blenderLight?.light||null;selectObject(activeObject,'autosave-recovery');oc.update();history.undo.length=history.redo.length=0;history.current=captureCoreState();FE.toast('Recovered last Workspace auto-save');return true}catch(error){console.error('[Auto-save recovery] Workspace restore failed:',error);FE.toast('Could not recover the last Workspace auto-save');return false}};
+    this.serializeAutosave=()=>{const seen=new Set(),custom=[];for(const[key,obj]of Object.entries(this.customObjects||{})){if(!obj||seen.has(obj))continue;seen.add(obj);try{custom.push({key,json:feSavable(obj.toJSON())})}catch(error){console.warn('[Auto-save] Skipping unsupported object:',obj.name,error)}}return{version:1,studio:'core',savedAt:Date.now(),cube:this.cube?.parent===sc?feSavable(this.cube.toJSON()):null,custom,camera:{viewport:transformJSON(viewportCamera),scene:transformJSON(sceneCamera),sceneTarget:sceneCameraTarget.toArray(),orbitTarget:oc.target.toArray(),isCameraView,activeObject,shading:currentShadingMode,exposure:r.toneMappingExposure,light:this.blenderLight?{position:this.blenderLight.position.toArray(),quaternion:this.blenderLight.quaternion.toArray(),scale:this.blenderLight.scale.toArray(),visible:this.blenderLight.visible,intensity:this.blenderLight.light.intensity,color:this.blenderLight.light.color.getHex()}:null,cameraHelper:this.blenderCam?{position:this.blenderCam.position.toArray(),quaternion:this.blenderCam.quaternion.toArray(),scale:this.blenderCam.scale.toArray(),visible:this.blenderCam.visible}:null}}};
+    this.restoreAutosave=async data=>{if(!data||data.version!==1)return false;const loader=new THREE.ObjectLoader();try{if(data.cube){const restored=loader.parse(feRevive(data.cube));feRestoreCubeGeometry(cube,restored);cube.material=restored.material;cube.position.copy(restored.position);cube.quaternion.copy(restored.quaternion);cube.scale.copy(restored.scale);cube.visible=restored.visible;cube.userData=cloneHistoryData(restored.userData||{});if(cube.parent!==sc)sc.add(cube);this.cube=cube}else{sc.remove(cube);this.cube=null}for(const obj of new Set(Object.values(this.customObjects||{})))if(obj?.parent===sc)sc.remove(obj);this.customObjects={};for(const item of data.custom||[]){if(!item?.json||!item.key)continue;const obj=loader.parse(feRevive(item.json));sc.add(obj);this.customObjects[item.key]=obj}const camData=data.camera||{},applyPose=(camera,state)=>{if(!camera||!state)return;if(state.position)camera.position.fromArray(state.position);if(state.quaternion)camera.quaternion.fromArray(state.quaternion);if(state.scale)camera.scale.fromArray(state.scale);if(state.visible!==undefined)camera.visible=state.visible;camera.updateProjectionMatrix?.();camera.updateMatrixWorld(true)};applyPose(viewportCamera,camData.viewport);applyPose(sceneCamera,camData.scene);if(camData.sceneTarget)sceneCameraTarget.fromArray(camData.sceneTarget);if(camData.orbitTarget)oc.target.fromArray(camData.orbitTarget);if(camData.light){if(blenderLight.parent!==sc)sc.add(blenderLight);this.blenderLight=blenderLight;this.light=blenderLight.light;blenderLight.position.fromArray(camData.light.position||[0,0,0]);blenderLight.quaternion.fromArray(camData.light.quaternion||[0,0,0,1]);blenderLight.scale.fromArray(camData.light.scale||[1,1,1]);blenderLight.visible=camData.light.visible!==false;blenderLight.light.intensity=Number(camData.light.intensity)||0;blenderLight.light.color.setHex(camData.light.color||0xffffff)}else{sc.remove(blenderLight);this.blenderLight=null;this.light=null}if(camData.cameraHelper){if(blenderCam.parent!==sc)sc.add(blenderCam);this.blenderCam=blenderCam;blenderCam.position.fromArray(camData.cameraHelper.position||[0,0,0]);blenderCam.quaternion.fromArray(camData.cameraHelper.quaternion||[0,0,0,1]);blenderCam.scale.fromArray(camData.cameraHelper.scale||[1,1,1]);blenderCam.visible=camData.cameraHelper.visible!==false}else{sc.remove(blenderCam);this.blenderCam=null}isCameraView=!!camData.isCameraView;currentShadingMode=camData.shading||'solid';if(Number.isFinite(camData.exposure))r.toneMappingExposure=camData.exposure;const recoveredDefaultMesh=this.cube?.parent===sc?'cube':Object.keys(this.customObjects||{}).find(id=>{const obj=this.customObjects[id];return !!obj&&obj.parent===sc&&(obj.isMesh||typeof obj.getObjectByProperty==='function')})||Object.keys(this.customObjects||{})[0]||'none';activeObject=recoveredDefaultMesh;window.sceneCube=this.cube||null;window.activeLight=this.blenderLight?.light||null;selectObject(activeObject,'autosave-recovery');oc.update();history.undo.length=history.redo.length=0;history.current=captureCoreState();FE.toast('Recovered last Workspace auto-save');return true}catch(error){console.error('[Auto-save recovery] Workspace restore failed:',error);FE.toast('Could not recover the last Workspace auto-save');return false}};
     historyCtl=history;
 
     window.sceneCube = cube;
