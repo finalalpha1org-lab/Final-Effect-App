@@ -4436,7 +4436,7 @@ async function runGlobalAutosave({silent=true,force=false}={}){if(autosaveInProg
 function startGlobalAutosave(){if(globalAutosaveTimer){clearInterval(globalAutosaveTimer);globalAutosaveTimer=null}if(GLOBAL_SETTINGS.autoSave)globalAutosaveTimer=setInterval(()=>runGlobalAutosave({silent:true}),GLOBAL_SETTINGS.autoSaveMinutes*60000)}
 async function saveProjectNow(){const ok=await runGlobalAutosave({silent:true,force:true});if(ok)FE.toast('Project saved locally on this device');else FE.toast('Open an active studio before saving');}
 window.saveProjectNow=saveProjectNow;
-async function restoreAutosaveForStudio(studio){if(autosaveRestoreAttempted.has(studio))return;autosaveRestoreAttempted.add(studio);try{const saved=await loadLocalAutosave(studio);if(!saved?.payload)return false;if(studio==='core'){const engine=FE.engines?.core;if(engine?.restoreAutosave){await engine.restoreAutosave(saved.payload);FE.toast('Recovered last Workspace auto-save')}}return true}catch(error){console.warn('[Auto-save recovery]',error);return false}}
+async function restoreAutosaveForStudio(studio){if(autosaveRestoreAttempted.has(studio))return;autosaveRestoreAttempted.add(studio);window.FECppEngine?.wrapAutosave?.();try{const saved=await loadLocalAutosave(studio);if(!saved?.payload)return false;if(studio==='core'){const engine=FE.engines?.core;if(engine?.restoreAutosave){await engine.restoreAutosave(saved.payload);FE.toast('Recovered last Workspace auto-save')}}return true}catch(error){console.warn('[Auto-save recovery]',error);return false}}
 function syncGlobalSettingsUI() {
   const chkGrid = document.getElementById('set-grid');
   if (chkGrid) chkGrid.checked = !!GLOBAL_SETTINGS.grid;

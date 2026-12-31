@@ -2418,6 +2418,40 @@
   }
   window.installFinalEffectPWA = installFinalEffectPWA;
 
+  /* Called from the viewport hooks and again right before a restore: the hooks
+     poll every 200 ms, so a quick restore used to run unwrapped and drop every
+     keyframe, and the next autosave then wrote the project without them. */
+  function wrapAutosave() {
+    const eng = window.FE?.engines?.core;
+    if (!eng) return;
+      /* Wrap serializeAutosave / restoreAutosave to persist C++ Keyframe Animation */
+      if (eng.serializeAutosave && !eng.serializeAutosave._cppWrapped) {
+        const baseSerialize = eng.serializeAutosave.bind(eng);
+        const wrappedSerialize = () => {
+          const data = baseSerialize();
+          const anim = FECppEngine.serializeAnimation();
+          if (anim) data.cppAnimation = anim;
+          return data;
+        };
+        wrappedSerialize._cppWrapped = true;
+        eng.serializeAutosave = wrappedSerialize;
+      }
+      if (eng.restoreAutosave && !eng.restoreAutosave._cppWrapped) {
+        const baseRestore = eng.restoreAutosave.bind(eng);
+        const wrappedRestore = async data => {
+          const ok = await baseRestore(data);
+          if (data?.cppAnimation) {
+            await FECppEngine.init();
+            FECppEngine.deserializeAnimation(data.cppAnimation);
+          }
+          return ok;
+        };
+        wrappedRestore._cppWrapped = true;
+        eng.restoreAutosave = wrappedRestore;
+      }
+  }
+  FECppEngine.wrapAutosave = wrapAutosave;
+
   /* -----------------------------------------------------------------------
    * Hook into Workspace Lifecycle Once DOM & Inline Scripts Are Ready
    * ----------------------------------------------------------------------- */
@@ -2548,31 +2582,7 @@
         });
       }
 
-      /* Wrap serializeAutosave / restoreAutosave to persist C++ Keyframe Animation */
-      if (eng.serializeAutosave && !eng.serializeAutosave._cppWrapped) {
-        const baseSerialize = eng.serializeAutosave.bind(eng);
-        const wrappedSerialize = () => {
-          const data = baseSerialize();
-          const anim = FECppEngine.serializeAnimation();
-          if (anim) data.cppAnimation = anim;
-          return data;
-        };
-        wrappedSerialize._cppWrapped = true;
-        eng.serializeAutosave = wrappedSerialize;
-      }
-      if (eng.restoreAutosave && !eng.restoreAutosave._cppWrapped) {
-        const baseRestore = eng.restoreAutosave.bind(eng);
-        const wrappedRestore = async data => {
-          const ok = await baseRestore(data);
-          if (data?.cppAnimation) {
-            await FECppEngine.init();
-            FECppEngine.deserializeAnimation(data.cppAnimation);
-          }
-          return ok;
-        };
-        wrappedRestore._cppWrapped = true;
-        eng.restoreAutosave = wrappedRestore;
-      }
+      wrapAutosave();
 
       /* Multi-pointer tracking for C++ Touch Filter, Sculpt/Paint stroke & Double-Tap Focus */
       const activePointers = new Map();

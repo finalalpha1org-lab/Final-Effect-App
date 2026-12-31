@@ -34,7 +34,7 @@ for(const kind in BASE){const body=document.querySelector('#panel-'+kind+' .pane
     const [s,n,b]=row.querySelectorAll('input,button');
     const set=v=>{const o=target();if(!o||!Number.isFinite(v))return FE.toast('Delta: select a mesh object');
       (o.userData.feDelta||=fresh())[kind][i]=v;s.value=n.value=v};
-    s.oninput=()=>set(+s.value);n.onchange=()=>set(+n.value);b.onclick=()=>key(kind,i);
+    const done=()=>FE.engines.core.commitHistory?.('delta');s.oninput=()=>set(+s.value);s.onchange=done;n.onchange=()=>{set(+n.value);done()};b.onclick=()=>key(kind,i);
     box.appendChild(row);rows.push([kind,i,s,n])})}
 function sync(){const d=target()?.userData.feDelta||fresh();for(const [k,i,s,n] of rows)if(document.activeElement!==n)s.value=n.value=+d[k][i].toFixed(3)}
 document.addEventListener('pointerup',()=>setTimeout(sync,50));
